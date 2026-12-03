@@ -4,7 +4,7 @@ Date: Tue, 19 Aug 2025 15:16:09 +0200
 Subject: [PATCH] Implement ms_tls_config_schannel experiment
 
 ---
- src/crypto/tls/fips140_test.go                |   8 +
+ src/crypto/tls/fips140_test.go                |  23 +-
  src/crypto/tls/handshake_client_test.go       |  21 ++
  src/crypto/tls/schannel_disabled_test.go      |  11 +
  src/crypto/tls/schannel_windows.go            | 153 ++++++++++++
@@ -17,7 +17,7 @@ Subject: [PATCH] Implement ms_tls_config_schannel experiment
  .../syscall/windows/version_windows.go        |  11 +
  .../syscall/windows/version_windows_test.go   |   7 +
  .../syscall/windows/zsyscall_windows.go       |  16 ++
- 13 files changed, 524 insertions(+)
+ 13 files changed, 536 insertions(+), 3 deletions(-)
  create mode 100644 src/crypto/tls/schannel_disabled_test.go
  create mode 100644 src/crypto/tls/schannel_windows.go
  create mode 100644 src/crypto/tls/schannel_windows_test.go
@@ -25,10 +25,10 @@ Subject: [PATCH] Implement ms_tls_config_schannel experiment
  create mode 100644 src/internal/goexperiment/exp_ms_tls_config_schannel_on.go
 
 diff --git a/src/crypto/tls/fips140_test.go b/src/crypto/tls/fips140_test.go
-index 91dcafa8dd5ad04f44cd1745849371c4669b720a..545e4b4f965fa99117a761142cf00e0c298c586e 100644
+index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00c37cba02 100644
 --- a/src/crypto/tls/fips140_test.go
 +++ b/src/crypto/tls/fips140_test.go
-@@ -16,6 +16,7 @@ import (
+@@ -18,6 +18,7 @@ import (
  	"crypto/x509"
  	"crypto/x509/pkix"
  	"fmt"
@@ -36,7 +36,7 @@ index 91dcafa8dd5ad04f44cd1745849371c4669b720a..545e4b4f965fa99117a761142cf00e0c
  	"internal/testenv"
  	"math/big"
  	"net"
-@@ -70,6 +71,10 @@ func generateKeyShare(group CurveID) keyShare {
+@@ -73,6 +74,10 @@ func generateKeyShare(group CurveID) keyShare {
  func TestFIPSServerProtocolVersion(t *testing.T) {
  	test := func(t *testing.T, name string, v uint16, msg string) {
  		t.Run(name, func(t *testing.T) {
@@ -47,7 +47,7 @@ index 91dcafa8dd5ad04f44cd1745849371c4669b720a..545e4b4f965fa99117a761142cf00e0c
  			serverConfig := testConfigFIPS140()
  			serverConfig.MinVersion = VersionSSL30
  			serverConfig.MaxVersion = VersionTLS13
-@@ -198,6 +203,9 @@ func isFIPSSignatureScheme(alg SignatureScheme) bool {
+@@ -201,6 +206,9 @@ func isFIPSSignatureScheme(alg SignatureScheme) bool {
  func TestFIPSServerCipherSuites(t *testing.T) {
  	for _, id := range allCipherSuitesIncludingTLS13() {
  		t.Run(fmt.Sprintf("suite=%s", CipherSuiteName(id)), func(t *testing.T) {
@@ -57,8 +57,51 @@ index 91dcafa8dd5ad04f44cd1745849371c4669b720a..545e4b4f965fa99117a761142cf00e0c
  			serverConfig := testConfigFIPS140()
  			clientHello := &clientHelloMsg{
  				vers:                         VersionTLS12,
+@@ -764,6 +772,12 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+ 					serverConfig.MaxVersion = v
+ 					serverConfig.noFIPS140Restrictions = true
+ 
++					if goexperiment.MS_TLS_Config_Schannel {
++						// Schannel may have no TLS 1.0 or 1.1 cipher suites enabled by default.
++						clientConfig.CipherSuites = []uint16{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA}
++						serverConfig.CipherSuites = clientConfig.CipherSuites
++					}
++
+ 					_, _, err := testHandshake(t, clientConfig, serverConfig)
+ 					if wantOptOutSuccess && err != nil {
+ 						t.Fatalf("got error %v, expected success", err)
+@@ -815,6 +829,9 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+ 
+ 			// TLS 1.3 non-FIPS 140 cipher suite (TLS_CHACHA20_POLY1305_SHA256):
+ 			// verify client offers it and server accepts it.
++			// Opting out of FIPS restrictions does not override Schannel policy.
++			wantChaCha := wantOptOutSuccess && (!goexperiment.MS_TLS_Config_Schannel ||
++				isSchannelCipherSuite(TLS_CHACHA20_POLY1305_SHA256))
+ 			t.Run("TLS13ChaCha20ClientOffer", func(t *testing.T) {
+ 				c, s := net.Pipe()
+ 				defer c.Close()
+@@ -833,8 +850,8 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+ 				}
+ 				hello := msg.(*clientHelloMsg)
+ 				hasChaCha := slices.Contains(hello.cipherSuites, TLS_CHACHA20_POLY1305_SHA256)
+-				if hasChaCha != wantOptOutSuccess {
+-					t.Fatalf("ClientHello offered TLS_CHACHA20_POLY1305_SHA256 = %v, want %v", hasChaCha, wantOptOutSuccess)
++				if hasChaCha != wantChaCha {
++					t.Fatalf("ClientHello offered TLS_CHACHA20_POLY1305_SHA256 = %v, want %v", hasChaCha, wantChaCha)
+ 				}
+ 			})
+ 
+@@ -852,7 +869,7 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+ 					supportedVersions:            []uint16{VersionTLS13},
+ 					supportedSignatureAlgorithms: allowedSignatureAlgorithmsFIPS,
+ 				}
+-				if wantOptOutSuccess {
++				if wantChaCha {
+ 					testClientHello(t, serverConfig, clientHello)
+ 				} else {
+ 					testClientHelloFailure(t, serverConfig, clientHello, "no cipher suite supported by both client and server")
 diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
-index 42485f175c435f80cae69a4e86a3d93577b2159d..671d19bf8f8379218017d033943ea4a38a024a78 100644
+index 1af8c13df2414edc95d74b92ff128ce4d22acee2..f1713e5a1a706e0230eb2a2365bee97892eab652 100644
 --- a/src/crypto/tls/handshake_client_test.go
 +++ b/src/crypto/tls/handshake_client_test.go
 @@ -20,6 +20,7 @@ import (
@@ -512,7 +555,7 @@ index 0000000000000000000000000000000000000000..b0bfaefadc6f4ebf1e8e331d52086d07
 +	}
 +}
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index 296b8a7b8a96765cfa46ef985b4a4a2ebc1ac58e..bb8ee4968ffe1222044e42f8fb69e056949568d5 100644
+index 1427b1853b13a1fb5c328230b7261aeaac672425..72bffc36990c3cd201cbd8b507f6dea1c54141d9 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -24,6 +24,7 @@ import (
@@ -523,7 +566,7 @@ index 296b8a7b8a96765cfa46ef985b4a4a2ebc1ac58e..bb8ee4968ffe1222044e42f8fb69e056
  	"internal/testenv"
  	"io"
  	"math"
-@@ -251,6 +252,11 @@ func skipFIPS(t *testing.T) {
+@@ -271,6 +272,11 @@ func skipFIPS(t *testing.T) {
  	if fips140tls.Required() {
  		t.Skip("skipping test in FIPS mode")
  	}
@@ -535,7 +578,7 @@ index 296b8a7b8a96765cfa46ef985b4a4a2ebc1ac58e..bb8ee4968ffe1222044e42f8fb69e056
  }
  
  func TestDialTimeout(t *testing.T) {
-@@ -1365,6 +1371,9 @@ func TestConnectionState(t *testing.T) {
+@@ -1394,6 +1400,9 @@ func TestConnectionState(t *testing.T) {
  		if !isFIPSVersion(v) && fips140tls.Required() {
  			t.Skipf("skipping test in FIPS 140-3 mode for non-FIPS version %x", v)
  		}
@@ -545,7 +588,7 @@ index 296b8a7b8a96765cfa46ef985b4a4a2ebc1ac58e..bb8ee4968ffe1222044e42f8fb69e056
  		var name string
  		switch v {
  		case VersionTLS10:
-@@ -1613,6 +1622,11 @@ func TestClientHelloInfo_SupportsCertificate(t *testing.T) {
+@@ -1642,6 +1651,11 @@ func TestClientHelloInfo_SupportsCertificate(t *testing.T) {
  		}, "doesn't support ML-DSA"},
  	}
  	for i, tt := range tests {
@@ -557,7 +600,7 @@ index 296b8a7b8a96765cfa46ef985b4a4a2ebc1ac58e..bb8ee4968ffe1222044e42f8fb69e056
  		err := tt.chi.SupportsCertificate(&tt.c)
  		switch {
  		case tt.wantErr == "" && err != nil:
-@@ -1626,6 +1640,11 @@ func TestClientHelloInfo_SupportsCertificate(t *testing.T) {
+@@ -1655,6 +1669,11 @@ func TestClientHelloInfo_SupportsCertificate(t *testing.T) {
  }
  
  func TestCipherSuites(t *testing.T) {
@@ -598,7 +641,7 @@ index 0000000000000000000000000000000000000000..a2dbc6187da2a0cad6994aeacc54758f
 +const MS_TLS_Config_Schannel = true
 +const MS_TLS_Config_SchannelInt = 1
 diff --git a/src/internal/goexperiment/flags.go b/src/internal/goexperiment/flags.go
-index dfe68273c5efdcf3df7da9a70eb61c9171a855f2..892caf7645dd47a440469ad1670a25e5d1dc767c 100644
+index 18341c1387ce92bc531cbf46d1317d6eaa602cf0..1f7222bf6998d02781949eede5e472632106d556 100644
 --- a/src/internal/goexperiment/flags.go
 +++ b/src/internal/goexperiment/flags.go
 @@ -55,6 +55,14 @@ package goexperiment
@@ -617,12 +660,12 @@ index dfe68273c5efdcf3df7da9a70eb61c9171a855f2..892caf7645dd47a440469ad1670a25e5
  	PreemptibleLoops  bool
  	StaticLockRanking bool
 diff --git a/src/internal/syscall/windows/security_windows.go b/src/internal/syscall/windows/security_windows.go
-index f0ab52ac819baf74d29698ff76671c34d648f754..d6ef32c0e5c0897fa435e4e786046bbbc2688a19 100644
+index bf66dbf5b0198706c29d3eafaff8de435a12e922..4cb1a15a76ab249096ace4b4f43930be06c96353 100644
 --- a/src/internal/syscall/windows/security_windows.go
 +++ b/src/internal/syscall/windows/security_windows.go
-@@ -262,3 +262,31 @@ func GetSidSubAuthorityCount(sid *syscall.SID) uint8 {
- 	defer runtime.KeepAlive(sid)
- 	return *(*uint8)(unsafe.Pointer(getSidSubAuthorityCount(sid)))
+@@ -277,3 +277,31 @@ func CreateAppContainerProfile(appContainerName *uint16, displayName *uint16, de
+ 	defer runtime.KeepAlive(appContainerSid)
+ 	return createAppContainerProfile(appContainerName, displayName, description, capabilities, capabilityCount, appContainerSid)
  }
 +
 +const (
@@ -687,7 +730,7 @@ index 09be2eb0807932f64e980f4af4a5f648008deaf9..b74b311279e81f11f6fc00504677dbe8
 +	}
 +}
 diff --git a/src/internal/syscall/windows/zsyscall_windows.go b/src/internal/syscall/windows/zsyscall_windows.go
-index 9a782c5d5d8218c13379c0e5ab023e8092b89e9b..07160517ed1bdb0113f8e53febbf603cee09b081 100644
+index 157eafb29d00f6080be7ae26ac51e4cfe4995937..d6c8b1c85d1ebb134af5a36d125945352c19862c 100644
 --- a/src/internal/syscall/windows/zsyscall_windows.go
 +++ b/src/internal/syscall/windows/zsyscall_windows.go
 @@ -38,6 +38,7 @@ func errnoErr(e syscall.Errno) error {
@@ -698,7 +741,7 @@ index 9a782c5d5d8218c13379c0e5ab023e8092b89e9b..07160517ed1bdb0113f8e53febbf603c
  	modbcryptprimitives = syscall.NewLazyDLL(sysdll.Add("bcryptprimitives.dll"))
  	modiphlpapi         = syscall.NewLazyDLL(sysdll.Add("iphlpapi.dll"))
  	modkernel32         = syscall.NewLazyDLL(sysdll.Add("kernel32.dll"))
-@@ -65,6 +66,8 @@ var (
+@@ -66,6 +67,8 @@ var (
  	procSetEntriesInAclW                  = modadvapi32.NewProc("SetEntriesInAclW")
  	procSetNamedSecurityInfoW             = modadvapi32.NewProc("SetNamedSecurityInfoW")
  	procSetTokenInformation               = modadvapi32.NewProc("SetTokenInformation")
@@ -707,7 +750,7 @@ index 9a782c5d5d8218c13379c0e5ab023e8092b89e9b..07160517ed1bdb0113f8e53febbf603c
  	procProcessPrng                       = modbcryptprimitives.NewProc("ProcessPrng")
  	procGetAdaptersAddresses              = modiphlpapi.NewProc("GetAdaptersAddresses")
  	procCancelSynchronousIo               = modkernel32.NewProc("CancelSynchronousIo")
-@@ -273,6 +276,19 @@ func SetTokenInformation(tokenHandle syscall.Token, tokenInformationClass uint32
+@@ -284,6 +287,19 @@ func SetTokenInformation(tokenHandle syscall.Token, tokenInformationClass uint32
  	return
  }
  

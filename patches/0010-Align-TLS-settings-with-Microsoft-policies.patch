@@ -12,19 +12,19 @@ Subject: [PATCH] Align TLS settings with Microsoft policies
  src/crypto/tls/handshake_client_test.go       |  17 +-
  src/crypto/tls/handshake_server_tls13.go      |  22 +-
  src/crypto/tls/handshake_test.go              |   3 +
- src/crypto/tls/microsoft_test.go              | 640 ++++++++++++++++++
+ src/crypto/tls/microsoft_test.go              | 643 ++++++++++++++++++
  src/crypto/tls/schannel_windows.go            |   7 +
  src/internal/godebugs/table.go                |   2 +
  src/net/http/internal/http2/transport_test.go |   2 +
- 12 files changed, 912 insertions(+), 24 deletions(-)
+ 12 files changed, 915 insertions(+), 24 deletions(-)
  create mode 100644 src/crypto/tls/defaults_microsoft.go
  create mode 100644 src/crypto/tls/microsoft_test.go
 
 diff --git a/doc/godebug.md b/doc/godebug.md
-index 76a4eee5e70d56d7225c75fa7b9859870ac123de..b35cbbc4ee2a04a45f0031d6e00c2ac301f06686 100644
+index 8e7b2b3ff61c3aff1cbc35bed3f346614da8f6fb..7fbb3216d7017636042794dfbaf407ea06de87f9 100644
 --- a/doc/godebug.md
 +++ b/doc/godebug.md
-@@ -274,6 +274,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
+@@ -282,6 +282,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
  to `cryptocustomrand=0`, ignoring the random parameters. Using `cryptocustomrand=1`
  reverts to the pre-Go 1.26 behavior.
  
@@ -41,12 +41,12 @@ index 76a4eee5e70d56d7225c75fa7b9859870ac123de..b35cbbc4ee2a04a45f0031d6e00c2ac3
  
  Go 1.25 added a new `decoratemappings` setting that controls whether the Go
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index d9f3ead058fdeb5fc3701d2a614d000ddfb54492..3b187123487bf1b443cea6e4ec60f308eb84794c 100644
+index 9e8020611643540bbbfff27fb1cb5217e990ca1b..58e4938d0fc671c409c398bf0e455f48947a55ac 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
-@@ -1204,7 +1204,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
+@@ -1241,7 +1241,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
  	}
- 	if fips140tls.Required() {
+ 	if fips140Restrictions(c.noFIPS140Restrictions) {
  		cipherSuites = slices.DeleteFunc(cipherSuites, func(id uint16) bool {
 -			return !slices.Contains(allowedCipherSuitesFIPS, id)
 +			switch ms_tlsprofile.Value() {
@@ -321,14 +321,14 @@ index 0000000000000000000000000000000000000000..47cda5674f541536b204c4208990a129
 +	return disabled
 +}()
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 73ccf2b88e0ce851e55a8a4ddcea56ba537665a6..a2c4c8aa64d350a27a8ecd0138fd670583e9fef9 100644
+index 34e1637a9562c022c8ed1efc43a6531c127dac40..906f4fe2a1ba7a4b98c771a37cb33b18317cc5ac 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -132,12 +132,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -131,12 +131,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
  			hello.cipherSuites = nil
  		}
  
--		if fips140tls.Required() {
+-		if fips140Restrictions(config.noFIPS140Restrictions) {
 -			hello.cipherSuites = append(hello.cipherSuites, allowedCipherSuitesTLS13FIPS...)
 -		} else if hasAESGCMHardwareSupport {
 -			hello.cipherSuites = append(hello.cipherSuites, defaultCipherSuitesTLS13...)
@@ -336,13 +336,13 @@ index 73ccf2b88e0ce851e55a8a4ddcea56ba537665a6..a2c4c8aa64d350a27a8ecd0138fd6705
 -			hello.cipherSuites = append(hello.cipherSuites, defaultCipherSuitesTLS13NoAES...)
 +		switch ms_tlsprofile.Value() {
 +		case "default", "":
-+			if fips140tls.Required() {
++			if fips140Restrictions(config.noFIPS140Restrictions) {
 +				hello.cipherSuites = append(hello.cipherSuites, msAllowedCipherSuitesTLS13FIPS...)
 +			} else {
 +				hello.cipherSuites = append(hello.cipherSuites, msDefaultCipherSuitesTLS13...)
 +			}
 +		case "off":
-+			if fips140tls.Required() {
++			if fips140Restrictions(config.noFIPS140Restrictions) {
 +				hello.cipherSuites = append(hello.cipherSuites, allowedCipherSuitesTLS13FIPS...)
 +			} else if hasAESGCMHardwareSupport {
 +				hello.cipherSuites = append(hello.cipherSuites, defaultCipherSuitesTLS13...)
@@ -353,7 +353,7 @@ index 73ccf2b88e0ce851e55a8a4ddcea56ba537665a6..a2c4c8aa64d350a27a8ecd0138fd6705
  
  		if len(hello.supportedCurves) == 0 {
 diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
-index 671d19bf8f8379218017d033943ea4a38a024a78..f1ef6541e3247b08f650677f47fb7a58c8bc5859 100644
+index f1713e5a1a706e0230eb2a2365bee97892eab652..1d4080a37051a3a01ba664f3cfa51094ade86766 100644
 --- a/src/crypto/tls/handshake_client_test.go
 +++ b/src/crypto/tls/handshake_client_test.go
 @@ -2749,9 +2749,20 @@ func testTLS13OnlyClientHelloCipherSuite(t *testing.T, ciphers []uint16) {
@@ -381,10 +381,10 @@ index 671d19bf8f8379218017d033943ea4a38a024a78..f1ef6541e3247b08f650677f47fb7a58
  			if len(chi.CipherSuites) != len(expectedCiphersuites) {
  				t.Errorf("only TLS 1.3 suites should be advertised, got=%x", chi.CipherSuites)
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index 225a867fc01047c02f0dbaa18ef51208fce6c397..7238388d49d253dd04866ef3c3689ad59f3689ab 100644
+index 57944bc5e64839ac519965eb712e8114d9f9b137..bb06e5c8d72134ace1741fbb8b31b9cc9d035b83 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
-@@ -178,12 +178,22 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
+@@ -177,12 +177,22 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
  	hs.hello.sessionId = hs.clientHello.sessionId
  	hs.hello.compressionMethod = compressionNone
  
@@ -392,12 +392,12 @@ index 225a867fc01047c02f0dbaa18ef51208fce6c397..7238388d49d253dd04866ef3c3689ad5
 -	if !hasAESGCMHardwareSupport || !isAESGCMPreferred(hs.clientHello.cipherSuites) {
 -		preferenceList = defaultCipherSuitesTLS13NoAES
 -	}
--	if fips140tls.Required() {
+-	if fips140Restrictions(c.config.noFIPS140Restrictions) {
 -		preferenceList = allowedCipherSuitesTLS13FIPS
 +	var preferenceList []uint16
 +	switch ms_tlsprofile.Value() {
 +	case "default", "":
-+		if fips140tls.Required() {
++		if fips140Restrictions(c.config.noFIPS140Restrictions) {
 +			preferenceList = msAllowedCipherSuitesTLS13FIPS
 +		} else {
 +			preferenceList = msDefaultCipherSuitesTLS13
@@ -407,7 +407,7 @@ index 225a867fc01047c02f0dbaa18ef51208fce6c397..7238388d49d253dd04866ef3c3689ad5
 +		if !hasAESGCMHardwareSupport || !isAESGCMPreferred(hs.clientHello.cipherSuites) {
 +			preferenceList = defaultCipherSuitesTLS13NoAES
 +		}
-+		if fips140tls.Required() {
++		if fips140Restrictions(c.config.noFIPS140Restrictions) {
 +			preferenceList = allowedCipherSuitesTLS13FIPS
 +		}
  	}
@@ -429,10 +429,10 @@ index c50ebe43f74f464a36c41d8f4e2b1b34a7052a10..3399c3efc919f6ee71a2b0b26495b1c2
  		if err != nil {
 diff --git a/src/crypto/tls/microsoft_test.go b/src/crypto/tls/microsoft_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..725b2d86ab338f8cf484de2348595881c9aab669
+index 0000000000000000000000000000000000000000..1a31d5619684298a48b45dc6ee3fa9d72c43f038
 --- /dev/null
 +++ b/src/crypto/tls/microsoft_test.go
-@@ -0,0 +1,640 @@
+@@ -0,0 +1,643 @@
 +// Copyright 2025 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -557,6 +557,7 @@ index 0000000000000000000000000000000000000000..725b2d86ab338f8cf484de2348595881
 +}
 +
 +func TestMicrosoftSignatureAlgorithmPreferences(t *testing.T) {
++	fips := fips140tls.Required()
 +	allSupported := make(map[SignatureScheme]bool)
 +	for sigAlg := range supportedSignatures {
 +		allSupported[sigAlg] = true
@@ -596,12 +597,14 @@ index 0000000000000000000000000000000000000000..725b2d86ab338f8cf484de2348595881
 +					{"Defaults", func(_, _ uint16) []SignatureScheme {
 +						return defaultSupportedSignatureAlgorithms()
 +					}},
-+					{"signature_algorithms", supportedSignatureAlgorithms},
++					{"signature_algorithms", func(min, max uint16) []SignatureScheme {
++						return supportedSignatureAlgorithms(min, max, fips)
++					}},
 +					{"certificate", func(min, max uint16) []SignatureScheme {
-+						return enabledSignatureAlgorithms(min, max, sigAlgCertificate)
++						return enabledSignatureAlgorithms(min, max, sigAlgCertificate, fips)
 +					}},
 +					{"signature_algorithms_cert", func(min, max uint16) []SignatureScheme {
-+						return enabledSignatureAlgorithms(min, max, sigAlgLegacyCertificate)
++						return enabledSignatureAlgorithms(min, max, sigAlgLegacyCertificate, fips)
 +					}},
 +				} {
 +					t.Run(versions.name+"/"+algorithms.name, func(t *testing.T) {
@@ -1092,7 +1095,7 @@ index 38e746d8e8fa092c1d8dc3982c02224ba4ad64b0..cb950b2792f39c2d33816146142d7aba
  	cipherSuitesPreferenceOrderNoAES = cipherSuitesPreferenceOrder
  	defaultCipherSuitesTLS13NoAES = defaultCipherSuitesTLS13
 diff --git a/src/internal/godebugs/table.go b/src/internal/godebugs/table.go
-index 1854773f75a395b25215edf34979ae0909784272..502dd68e9937442910114111666c949e5abf6b8b 100644
+index 5815755c327836f4c67715ef1392f5bfdac0e94b..c30ec004062cdba91f5c883ce5d28a21c3219237 100644
 --- a/src/internal/godebugs/table.go
 +++ b/src/internal/godebugs/table.go
 @@ -50,6 +50,8 @@ var All = []Info{
