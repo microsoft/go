@@ -28,10 +28,10 @@ Microsoft build of Go version string.
  create mode 100644 src/cmd/go/testdata/script/gotoolchain_local_ms.txt
 
 diff --git a/doc/godebug.md b/doc/godebug.md
-index 1641530aba7afdf6b837ec872089f966dfb4b005..ff0c1244e5d0e0a9302de4823f951ca522e23a0a 100644
+index 7fbb3216d7017636042794dfbaf407ea06de87f9..f5add48d93f2271634480ff21acc6cc4e4073955 100644
 --- a/doc/godebug.md
 +++ b/doc/godebug.md
-@@ -272,6 +272,15 @@ Microsoft build of Go 1.26 added a new `ms_tlsprofile` setting that controls the
+@@ -291,6 +291,15 @@ Microsoft build of Go 1.26 added a new `ms_tlsprofile` setting that controls the
  - "default": use the recommended Microsoft TLS settings. This is the default.
  - "off": use the default upstream Go TLS settings.
  
@@ -87,18 +87,18 @@ index 87e88671763996604cfe5cbca1399ce1a323dc31..dccdca982300d779b17a1ce9e46d757c
  	fmt.Fprintf(&buf, "const defaultGOARCH = runtime.GOARCH\n")
  	fmt.Fprintf(&buf, "const DefaultGOFIPS140 = `%s`\n", gofips140)
 diff --git a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
-index b3fab4bd0f358fa6f2f5f780483f7d6122340714..1b48c4b8fa557b84a2119957e61d6bae0303cc5a 100644
+index 5ff7ee0db7b2e4018d9047d7ac5acb181bc3a1e9..a9f2409bc2732726023609e84492a35d59bf42d2 100644
 --- a/src/cmd/go/internal/load/pkg.go
 +++ b/src/cmd/go/internal/load/pkg.go
-@@ -14,6 +14,7 @@ import (
- 	"go/build"
+@@ -13,6 +13,7 @@ import (
+ 	"fmt"
  	"go/scanner"
  	"go/token"
 +	"internal/buildcfg"
  	"internal/godebug"
  	"internal/platform"
  	"internal/systemcrypto"
-@@ -2491,6 +2492,7 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
+@@ -2487,6 +2488,7 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
  	if systemcrypto.EnabledFor(cfg.Goos, cfg.Goarch) {
  		appendSetting("microsoft_systemcrypto", "1")
  	}
@@ -159,10 +159,10 @@ index 0000000000000000000000000000000000000000..24538695be2cf2100cb52408457fcca1
 +go version
 +stdout go1.501
 diff --git a/src/cmd/link/internal/ld/main.go b/src/cmd/link/internal/ld/main.go
-index 2298b79c662c1c93e480016cd5c99b243f581188..2388bc0656f4115b05c2be45a13d90a2e90e56b9 100644
+index 3a47e1c87c186b79f4e6ddb1c84dde0560b57a77..f2a109d27c0a8d849cb02cf807513346922447e3 100644
 --- a/src/cmd/link/internal/ld/main.go
 +++ b/src/cmd/link/internal/ld/main.go
-@@ -190,15 +190,20 @@ func Main(arch *sys.Arch, theArch Arch) {
+@@ -193,15 +193,20 @@ func Main(arch *sys.Arch, theArch Arch) {
  		addstrdata1(ctxt, "runtime.defaultGOROOT="+buildcfg.GOROOT)
  	}
  
@@ -189,7 +189,7 @@ index 2298b79c662c1c93e480016cd5c99b243f581188..2388bc0656f4115b05c2be45a13d90a2
  
  	// TODO(matloob): define these above and then check flag values here
  	if ctxt.Arch.Family == sys.AMD64 && buildcfg.GOOS == "plan9" {
-@@ -214,10 +219,28 @@ func Main(arch *sys.Arch, theArch Arch) {
+@@ -217,6 +222,9 @@ func Main(arch *sys.Arch, theArch Arch) {
  	objabi.Flagfn1("X", "add string value `definition` of the form importpath.name=value", func(s string) { addstrdata1(ctxt, s) })
  	objabi.Flagcount("v", "print link trace", &ctxt.Debugvlog)
  	objabi.Flagfn1("importcfg", "read import configuration from `file`", ctxt.readImportCfg)
@@ -199,6 +199,9 @@ index 2298b79c662c1c93e480016cd5c99b243f581188..2388bc0656f4115b05c2be45a13d90a2
  
  	objabi.Flagparse(usage)
  	counter.CountFlags("link/flag:", *flag.CommandLine)
+@@ -224,6 +232,21 @@ func Main(arch *sys.Arch, theArch Arch) {
+ 		Exitf("external linking is not allowed when GORESTRICTEDBUILD=1")
+ 	}
  
 +	var buildVersion string
 +	if *msEmbedUpstreamVersionFlag {
@@ -219,10 +222,10 @@ index 2298b79c662c1c93e480016cd5c99b243f581188..2388bc0656f4115b05c2be45a13d90a2
  		// dump symbol info on crash
  		defer func() { ctxt.loader.Dump() }()
 diff --git a/src/internal/buildcfg/cfg.go b/src/internal/buildcfg/cfg.go
-index 227b9f0144f2a280bfa6e7294f70e18d4833e0c4..56f995e032d2d4fee7b48a725812b6b74e8f5cf8 100644
+index 339c900e25a4690e48e802858859efab7b84cce5..d2287e02d2322696b8d0e7d7f7e7a94bfe0daa22 100644
 --- a/src/internal/buildcfg/cfg.go
 +++ b/src/internal/buildcfg/cfg.go
-@@ -42,11 +42,45 @@ var (
+@@ -44,11 +44,45 @@ var (
  	//
  	// Note that this string doesn't include "X:<GOEXPERIMENT>" when any
  	// non-default GOEXPERIMENT values are set while [runtime.Version] does.
@@ -270,7 +273,7 @@ index 227b9f0144f2a280bfa6e7294f70e18d4833e0c4..56f995e032d2d4fee7b48a725812b6b7
  var Error error
  
 diff --git a/src/internal/godebugs/table.go b/src/internal/godebugs/table.go
-index 05d9cf6eea4b28c21ddbd710d7bd749ab0b92598..ba6223b02174b75e9ff9215fb3d2dd005682bb74 100644
+index c30ec004062cdba91f5c883ce5d28a21c3219237..9dc132085b5f8b344122485750613061c7fbe669 100644
 --- a/src/internal/godebugs/table.go
 +++ b/src/internal/godebugs/table.go
 @@ -52,6 +52,7 @@ var All = []Info{
@@ -322,10 +325,10 @@ index af7df77ea6a9cfa903c722bd21b93ba84246e860..56c339c6d7621ce6bf68a698c3f4a722
  
  // GOOS is the running program's operating system target:
 diff --git a/src/runtime/runtime1.go b/src/runtime/runtime1.go
-index 54d8c7d4167087b4420065e68e7ad1a4038404e3..ea303a2a997aacdef2e656b37d9cf5b58dcc8f38 100644
+index 93eb698c4f07487749005efd3e0e3696b00f9fd2..a133461b8930dc41f51722374a4aff328a5e3e5d 100644
 --- a/src/runtime/runtime1.go
 +++ b/src/runtime/runtime1.go
-@@ -353,6 +353,9 @@ var debug struct {
+@@ -354,6 +354,9 @@ var debug struct {
  	// tracebacklabels controls the inclusion of goroutine labels in the
  	// goroutine status header line.
  	tracebacklabels atomic.Int32
@@ -335,7 +338,7 @@ index 54d8c7d4167087b4420065e68e7ad1a4038404e3..ea303a2a997aacdef2e656b37d9cf5b5
  }
  
  var dbgvars = []*dbgVar{
-@@ -390,6 +393,7 @@ var dbgvars = []*dbgVar{
+@@ -392,6 +395,7 @@ var dbgvars = []*dbgVar{
  	{name: "tracebacklabels", atomic: &debug.tracebacklabels, def: 1},
  	{name: "tracefpunwindoff", value: &debug.tracefpunwindoff},
  	{name: "updatemaxprocs", value: &debug.updatemaxprocs, def: 1},
