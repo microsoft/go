@@ -15,11 +15,10 @@ Subject: [PATCH] Add crypto backends
  src/cmd/go/alldocs.go                         |   3 +
  src/cmd/go/go_boring_test.go                  |   2 +-
  src/cmd/go/go_test.go                         |  11 ++
- src/cmd/go/internal/cfg/cfg.go                |  32 ++++-
+ src/cmd/go/internal/cfg/cfg.go                |  29 ++++-
  src/cmd/go/internal/envcmd/env.go             |   3 +-
  src/cmd/go/internal/help/helpdoc.go           |   3 +
  src/cmd/go/internal/load/pkg.go               |  50 +++++++-
- src/cmd/go/internal/tool/tool.go              |   9 +-
  src/cmd/go/script_test.go                     |   3 +
  src/cmd/go/testdata/script/README             |   2 +
  src/cmd/go/testdata/script/darwin_no_cgo.txt  |   1 +
@@ -74,6 +73,7 @@ Subject: [PATCH] Add crypto backends
  src/crypto/mldsa/mldsa_fips140v1.26.go        |  40 +++----
  src/crypto/mldsa/mldsa_test.go                |  56 ++++++++-
  src/crypto/mlkem/mlkem.go                     |   3 +-
+ src/crypto/mlkem/mlkem_test.go                |  13 +-
  src/crypto/pbkdf2/pbkdf2.go                   |   3 +-
  src/crypto/pbkdf2/pbkdf2_test.go              |   6 +-
  src/crypto/purego_test.go                     |   2 +-
@@ -120,7 +120,7 @@ Subject: [PATCH] Add crypto backends
  .../systemcrypto/systemcrypto_test.go         |  60 ++++++++++
  src/net/lookup_test.go                        |   3 +
  src/syscall/syscall_windows.go                |   3 +
- 116 files changed, 1249 insertions(+), 293 deletions(-)
+ 116 files changed, 1250 insertions(+), 293 deletions(-)
  create mode 100644 src/crypto/systemcrypto_nocgo_freebsd.go
  create mode 100644 src/crypto/systemcrypto_nocgo_linux.go
  create mode 100644 src/internal/systemcrypto/systemcrypto.go
@@ -490,7 +490,7 @@ index bc7bd038fd780fbb76c7727a9b2f0644c90cd2bc..baa97b15149796a344b74aee448e8a37
  	tg.parallel()
  	defer tg.cleanup()
 diff --git a/src/cmd/go/internal/cfg/cfg.go b/src/cmd/go/internal/cfg/cfg.go
-index b3de11588d72e3ed7fc77f5ef3953d6946682d1c..44d39d267249d844fbd3c020a787b83281a861a9 100644
+index b3de11588d72e3ed7fc77f5ef3953d6946682d1c..159f8f420b7719027c4f065ff9178443d1e7a0f0 100644
 --- a/src/cmd/go/internal/cfg/cfg.go
 +++ b/src/cmd/go/internal/cfg/cfg.go
 @@ -13,11 +13,13 @@ import (
@@ -507,29 +507,26 @@ index b3de11588d72e3ed7fc77f5ef3953d6946682d1c..44d39d267249d844fbd3c020a787b832
  	"strings"
  	"sync"
  	"time"
-@@ -241,6 +243,21 @@ func ForceHost() {
+@@ -241,6 +243,18 @@ func ForceHost() {
  	BuildContext = defaultContext()
  	// Call SetGOROOT to properly set the GOROOT on the new context.
  	SetGOROOT(Getenv("GOROOT"), false)
-+	// The Microsoft build of Go might be built with non-default
-+	// GOEXPERIMENT and BuildTags, so we need to get them from
-+	// the build info.
++	// Build builtin tools with the go command's build tags (including
++	// ms_skipfipscheck), but keep the caller's GOEXPERIMENT.
 +	bi, ok := debug.ReadBuildInfo()
 +	if !ok {
 +		panic("missing build info")
 +	}
 +	for _, s := range bi.Settings {
-+		switch s.Key {
-+		case "-tags":
++		if s.Key == "-tags" {
 +			BuildContext.BuildTags = strings.Split(s.Value, ",")
-+		case "GOEXPERIMENT":
-+			RawGOEXPERIMENT = s.Value
++			break
 +		}
 +	}
  	// Recompute experiments: the settings determined depend on GOOS and GOARCH.
  	// This will also update the BuildContext's tool tags to include the new
  	// experiment tags.
-@@ -323,10 +340,23 @@ func computeExperiment() {
+@@ -323,10 +337,23 @@ func computeExperiment() {
  
  	// Add build tags based on the experiments in effect.
  	exps := Experiment.Enabled()
@@ -692,34 +689,6 @@ index 40be16f17389400ee31875860e21128e93a3f56c..5ff7ee0db7b2e4018d9047d7ac5acb18
  	appendSetting("-buildmode", buildmode)
  	appendSetting("-compiler", cfg.BuildContext.Compiler)
  	if cfg.BuildMod == "vendor" {
-diff --git a/src/cmd/go/internal/tool/tool.go b/src/cmd/go/internal/tool/tool.go
-index eb6f996b1ffb7c4dc8d6256c64ee8863bfe996ec..cb5d2176a582bed1fcd26b3757a67825e60f2edc 100644
---- a/src/cmd/go/internal/tool/tool.go
-+++ b/src/cmd/go/internal/tool/tool.go
-@@ -371,6 +371,10 @@ func buildAndRunBuiltinTool(ld *modload.Loader, ctx context.Context, toolName, t
- 	// Override GOOS and GOARCH for the build to build the tool using
- 	// the same GOOS and GOARCH as this go command.
- 	cfg.ForceHost()
-+	// The tool might build some additional packages, set the GOEXPERIMENT
-+	// environment variable to the one we just computed in cfg.ForceHost.
-+	originalGOEXPERIMENT := os.Getenv("GOEXPERIMENT")
-+	os.Setenv("GOEXPERIMENT", cfg.RawGOEXPERIMENT)
- 
- 	// Ignore go.mod and go.work: we don't need them, and we want to be able
- 	// to run the tool even if there's an issue with the module or workspace the
-@@ -378,8 +382,11 @@ func buildAndRunBuiltinTool(ld *modload.Loader, ctx context.Context, toolName, t
- 	ld.RootMode = modload.NoRoot
- 
- 	runFunc := func(b *work.Builder, ctx context.Context, a *work.Action) error {
-+		// Now that the tool is built, revert the GOEXPERIMENT
-+		// environment variable to the original value.
-+		env := append(os.Environ(), "GOEXPERIMENT="+originalGOEXPERIMENT)
- 		cmdline := str.StringList(builtTool(a), a.Args)
--		return runBuiltTool(toolName, nil, cmdline)
-+		return runBuiltTool(toolName, env, cmdline)
- 	}
- 
- 	buildAndRunTool(ld, ctx, tool, args, runFunc)
 diff --git a/src/cmd/go/script_test.go b/src/cmd/go/script_test.go
 index c0598e58352d52de7b16a210688aa305109d7b38..b9d6e2c16d7fd28691f3b777efd29a9b0c497d19 100644
 --- a/src/cmd/go/script_test.go
@@ -2397,6 +2366,42 @@ index 102a1a6d21c8e322d3d7ac6db095ddf7d7ccb742..32a1369f483eaf01a2c1179bc66a8667
  )
  
  const (
+diff --git a/src/crypto/mlkem/mlkem_test.go b/src/crypto/mlkem/mlkem_test.go
+index 51fa9fb5a2bf3f84461cb0da0fd4862e99b9edd4..c74cf1005a24b2f9db44351193f495fdac7ef6e2 100644
+--- a/src/crypto/mlkem/mlkem_test.go
++++ b/src/crypto/mlkem/mlkem_test.go
+@@ -15,7 +15,11 @@ import (
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 	"flag"
++	"runtime"
+ 	"testing"
++
++	boring "github.com/microsoft/go/cryptobackend"
++	bmlkem "github.com/microsoft/go/cryptobackend/mlkem"
+ )
+ 
+ type encapsulationKey interface {
+@@ -306,11 +310,18 @@ func TestAllocations(t *testing.T) {
+ 	//
+ 	// Still, check we are not slipping more allocations in.
+ 	var expected float64 = 10
+-	if fips140.Enabled() {
++	native := boring.Enabled && bmlkem.Supports768()
++	if !native && fips140.Enabled() {
+ 		// The PCT does an encapsulation/decapsulation cycle, which allocates
+ 		// the shared key slices and the ciphertext.
+ 		expected += 3
+ 	}
++	switch {
++	case native && (runtime.GOOS == "linux" || runtime.GOOS == "freebsd"):
++		expected = 17 // OpenSSL key and parameter handling.
++	case boring.Enabled && !native:
++		expected += 5 // Key wrappers on the Go fallback path.
++	}
+ 	if allocs := testing.AllocsPerRun(100, func() {
+ 		k, err := GenerateKey768()
+ 		if err != nil {
 diff --git a/src/crypto/pbkdf2/pbkdf2.go b/src/crypto/pbkdf2/pbkdf2.go
 index d649026e33a7fda07ed7e3cabb428e38eb6ccd98..9da4b4f04e08f1ea23190642ef23798eacec26a6 100644
 --- a/src/crypto/pbkdf2/pbkdf2.go
