@@ -8,7 +8,7 @@ go 1.26.0
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/microsoft/go-infra v0.0.23-0.20261119192324-cb9bb0aabd1e
+	github.com/microsoft/go-infra v0.0.23-0.20261204113810-6fe164e11a47
 	github.com/microsoft/go-infra/goinstallscript v1.3.0
 	golang.org/x/net v0.63.0
 )
