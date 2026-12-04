@@ -54,7 +54,7 @@ The invocation of `sign` can be found in [`/eng/pipeline/stages/sign-stages.yml`
 Three independent signing stages run on the Windows signing pool:
 
 * Linux and source archives: create detached archive signatures and checksums.
-* Windows archives: sign executables, repack, then create detached archive signatures and checksums.
+* Windows archives: sign executables, repack, then create a detached PGP signature, a signed Windows catalog, and a checksum for each ZIP.
 * macOS archives: harden binaries, notarize, repack, then create detached archive signatures and checksums.
 
 Each signing stage depends only on its platform's build stages, so it can start as soon as those stages finish without waiting for other platforms.
@@ -63,6 +63,15 @@ When signing an existing run, the signing stages have no build dependencies and 
 Each job downloads only its platform's builder artifacts.
 The source archive is produced by the Linux amd64 builder, so it travels with the Linux artifacts.
 Signing is batched within each pass, and each archive's signing operations run in dependency order.
+
+For real Windows signing, the final pass also submits `<archive>.zip.cat` to MicroBuild with the same `Microsoft400` profile used for executables.
+The catalog contains the SHA-256 hash of the repacked ZIP, not the unsigned input.
+Before publishing it, the signing job checks both the catalog's signature and its match to the ZIP.
+Dry runs and test signing omit the catalog rather than publish an unsigned one.
+To verify a downloaded pair with the Windows SDK, run `signtool verify /pa /v /c <archive>.zip.cat <archive>.zip` and check that the signer is Microsoft Corporation.
+
+When enabling catalogs on a release branch, update the `go-infra` dependency in [`eng/_util/go.mod`](../../go.mod) to a revision that records `authenticodeCatalogUrl`.
+The manifest generator uses that pinned dependency; older revisions ignore `.zip.cat` files even if they were published.
 
 Publishing and CodeQL download all three `Binaries Signed <os>` artifacts into a shared local `Binaries Signed` directory.
 When using an existing run, it must provide all three platform artifacts; runs with only a combined `Binaries Signed` artifact are not supported.

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -44,9 +45,12 @@ type archive struct {
 	// notarizedPath is a repacked archive that has also had the notarization ticket attached.
 	// Assigned upon completion.
 	notarizedPath string
+	// catalogPath is populated only when submitting a Windows ZIP catalog for real signing.
+	catalogPath string
 }
 
 const signingWorkingDirPrefix = "sign-work-"
+const windowsSigningProfile = "Microsoft400"
 
 func newArchive(p string) (*archive, error) {
 	name := filepath.Base(p)
@@ -114,7 +118,7 @@ func (a *archive) entrySignInfo(name string) *fileToSign {
 			return &fileToSign{
 				originalPath: a.path,
 				fullPath:     filepath.Join(a.workDir, "extract", name),
-				authenticode: "Microsoft400",
+				authenticode: windowsSigningProfile,
 			}
 		}
 	} else if a.archiveMacOS {
@@ -257,6 +261,8 @@ func (a *archive) extractMacOSEntriesToZip(ctx context.Context, zw *zip.Writer) 
 func (a *archive) repackSignedEntries(ctx context.Context) error {
 	targetPath := filepath.Join(a.workDir, a.name+".WithSignedContent")
 	if a.archiveType == zipArchive {
+		// The catalog records the filename, so repack under the name we publish.
+		targetPath = filepath.Join(a.workDir, a.name)
 		log.Printf("Repacking signed content to %q", targetPath)
 		if err := withZipOpen(a.path, func(zr *zip.ReadCloser) error {
 			return withZipCreate(targetPath, func(zw *zip.Writer) error {
@@ -436,13 +442,34 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 	if err := copyFile(a.sigPath(), a.latestPath()); err != nil {
 		return nil, err
 	}
-	return []*fileToSign{
+	files := []*fileToSign{
 		{
 			originalPath: a.path,
 			fullPath:     a.sigPath(),
 			authenticode: "LinuxSignManagedLanguageCompiler",
 		},
-	}, nil
+	}
+	if a.archiveType == zipArchive && *signType == "real" && !*dryRun {
+		if err := a.windowsCatalog(ctx, "Create"); err != nil {
+			return nil, err
+		}
+		a.catalogPath = a.repackedPath + ".cat"
+		files = append(files, &fileToSign{
+			originalPath: a.path,
+			fullPath:     a.catalogPath,
+			authenticode: windowsSigningProfile,
+		})
+	}
+	return files, nil
+}
+
+func (a *archive) windowsCatalog(ctx context.Context, action string) error {
+	cmd := exec.CommandContext(ctx, "pwsh", "-NoProfile", "-NonInteractive", "-File",
+		filepath.Join(*signingCsprojDir, "WindowsArchiveCatalog.ps1"), "-Action", action, "-ArchivePath", a.repackedPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s catalog for %q: %w\n%s", action, a.name, err, out)
+	}
+	return nil
 }
 
 func (a *archive) copyToDestination(ctx context.Context) error {
@@ -454,12 +481,29 @@ func (a *archive) copyToDestination(ctx context.Context) error {
 		return fmt.Errorf("failed to create destination directory: %v", err)
 	}
 
+	catalogDest := filepath.Join(*destinationDir, a.name+".cat")
+	if a.catalogPath != "" {
+		if err := a.windowsCatalog(ctx, "Verify"); err != nil {
+			return err
+		}
+	} else if a.archiveType == zipArchive {
+		// A test or dry run must not leave a previous release's catalog alongside a new ZIP.
+		if _, err := os.Lstat(catalogDest); err == nil {
+			return fmt.Errorf("refusing to replace %q while a previous catalog exists: %q", a.name, catalogDest)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
 	log.Printf("Copying finished files to destination: %q", a.latestPath())
 	if err := copyFile(filepath.Join(*destinationDir, a.name), a.latestPath()); err != nil {
 		return err
 	}
 	if err := copyFile(filepath.Join(*destinationDir, a.name+".sig"), a.sigPath()); err != nil {
 		return err
+	}
+	if a.catalogPath != "" {
+		return copyFile(catalogDest, a.catalogPath)
 	}
 	return nil
 }
