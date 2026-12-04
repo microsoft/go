@@ -49,8 +49,10 @@ type archive struct {
 	catalogPath string
 }
 
-const signingWorkingDirPrefix = "sign-work-"
-const windowsSigningProfile = "Microsoft400"
+const (
+	signingWorkingDirPrefix = "sign-work-"
+	windowsSigningProfile   = "Microsoft400"
+)
 
 func newArchive(p string) (*archive, error) {
 	name := filepath.Base(p)
