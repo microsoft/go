@@ -29,7 +29,8 @@ Signs in multiple passes. Some steps only apply to certain types of archives:
 
 1. Archive entries. Extracts specific entries from inside each archive, signs, and repacks.
 2. Notarize. macOS archives get a notarization ticket attached to the tar.gz.
-3. Signatures. Creates PGP signatures for each archive and signed catalogs for release Windows ZIPs.
+3. Signatures. Creates PGP signatures for each archive. Release Windows ZIPs also get an
+   Authenticode catalog (requires Windows SDK MakeCat on PATH).
 4. Locally creates a .sha256 file for each archive.
 
 See /eng/_util/cmd/sign/README.md for more information.
@@ -37,7 +38,7 @@ See /eng/_util/cmd/sign/README.md for more information.
 
 var (
 	filesGlob          = flag.String("files", "eng/signing/tosign/*", "Glob of Go archives to sign.")
-	destinationDir     = flag.String("o", "eng/signing/signed", "Directory to store signed files.")
+	destinationDir     = flag.String("o", "eng/signing/signed", "Directory to store signed files. Use a clean directory for each run.")
 	consolidateDiagDir = flag.String("consolidate-diag-dir", "eng/signing/diag", "Directory to store consolidated diagnostic files.")
 	tempDir            = flag.String("temp-dir", "eng/signing/signing-temp", "Directory to store temporary files.")
 	signingCsprojDir   = flag.String("signing-csproj-dir", "eng/signing", "Directory containing Sign.csproj and related files.")

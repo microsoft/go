@@ -103,6 +103,15 @@ stages:
                         patterns: '!_manifest/**'
                         targetPath: '$(Pipeline.Workspace)/Binaries ${{ builder.id }}'
 
+              - ${{ if and(eq(platform, 'windows'), eq(parameters.ctx['GoSigningType'], 'real')) }}:
+                - pwsh: |
+                    $root = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' KitsRoot10
+                    $makecat = Get-ChildItem "$root\bin\10.*\x64\makecat.exe" |
+                      Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+                    if (!$makecat) { throw 'Windows SDK MakeCat not found' }
+                    Write-Host "##vso[task.prependpath]$($makecat.DirectoryName)"
+                  displayName: Locate Windows SDK MakeCat
+
               - pwsh: |
                   eng/run.ps1 sign `
                     -files '$(Pipeline.Workspace)/Binaries */*' `

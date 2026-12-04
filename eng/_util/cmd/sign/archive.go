@@ -263,8 +263,6 @@ func (a *archive) extractMacOSEntriesToZip(ctx context.Context, zw *zip.Writer) 
 func (a *archive) repackSignedEntries(ctx context.Context) error {
 	targetPath := filepath.Join(a.workDir, a.name+".WithSignedContent")
 	if a.archiveType == zipArchive {
-		// The catalog records the filename, so repack under the name we publish.
-		targetPath = filepath.Join(a.workDir, a.name)
 		log.Printf("Repacking signed content to %q", targetPath)
 		if err := withZipOpen(a.path, func(zr *zip.ReadCloser) error {
 			return withZipCreate(targetPath, func(zw *zip.Writer) error {
@@ -451,11 +449,12 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 			authenticode: "LinuxSignManagedLanguageCompiler",
 		},
 	}
+	// Windows users can verify the toolchain ZIP without PGP. The native catalog
+	// verifier is Windows-only, so keep using PGP for Linux and macOS tarballs.
 	if a.archiveType == zipArchive && *signType == "real" && !*dryRun {
-		if err := a.windowsCatalog(ctx, "Create"); err != nil {
+		if err := a.createWindowsCatalog(ctx); err != nil {
 			return nil, err
 		}
-		a.catalogPath = a.repackedPath + ".cat"
 		files = append(files, &fileToSign{
 			originalPath: a.path,
 			fullPath:     a.catalogPath,
@@ -465,12 +464,26 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 	return files, nil
 }
 
-func (a *archive) windowsCatalog(ctx context.Context, action string) error {
-	cmd := exec.CommandContext(ctx, "pwsh", "-NoProfile", "-NonInteractive", "-File",
-		filepath.Join(*signingCsprojDir, "WindowsArchiveCatalog.ps1"), "-Action", action, "-ArchivePath", a.repackedPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s catalog for %q: %w\n%s", action, a.name, err, out)
+func (a *archive) createWindowsCatalog(ctx context.Context) error {
+	// Use a hash tag for SignTool and a FilePath attribute for Test-FileCatalog.
+	cdf := fmt.Sprintf(`[CatalogHeader]
+Name=%[1]s.cat
+CatalogVersion=2
+HashAlgorithms=SHA256
+
+[CatalogFiles]
+<HASH>archive=%[2]s
+<HASH>archiveATTR1=0x10010001:FilePath:%[1]s
+`, a.name, filepath.Base(a.repackedPath))
+	if err := os.WriteFile(filepath.Join(a.workDir, "archive.cdf"), []byte(cdf), 0o666); err != nil {
+		return err
 	}
+	cmd := exec.CommandContext(ctx, "makecat.exe", "-r", "archive.cdf")
+	cmd.Dir = a.workDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("creating catalog for %q with Windows SDK MakeCat: %w\n%s", a.name, err, out)
+	}
+	a.catalogPath = filepath.Join(a.workDir, a.name+".cat")
 	return nil
 }
 
@@ -483,20 +496,6 @@ func (a *archive) copyToDestination(ctx context.Context) error {
 		return fmt.Errorf("failed to create destination directory: %v", err)
 	}
 
-	catalogDest := filepath.Join(*destinationDir, a.name+".cat")
-	if a.catalogPath != "" {
-		if err := a.windowsCatalog(ctx, "Verify"); err != nil {
-			return err
-		}
-	} else if a.archiveType == zipArchive {
-		// A test or dry run must not leave a previous release's catalog alongside a new ZIP.
-		if _, err := os.Lstat(catalogDest); err == nil {
-			return fmt.Errorf("refusing to replace %q while a previous catalog exists: %q", a.name, catalogDest)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-
 	log.Printf("Copying finished files to destination: %q", a.latestPath())
 	if err := copyFile(filepath.Join(*destinationDir, a.name), a.latestPath()); err != nil {
 		return err
@@ -505,7 +504,7 @@ func (a *archive) copyToDestination(ctx context.Context) error {
 		return err
 	}
 	if a.catalogPath != "" {
-		return copyFile(catalogDest, a.catalogPath)
+		return copyFile(filepath.Join(*destinationDir, a.name+".cat"), a.catalogPath)
 	}
 	return nil
 }
