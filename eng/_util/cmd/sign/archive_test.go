@@ -5,6 +5,7 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"errors"
 	"io"
@@ -26,8 +27,8 @@ func TestArchiveSignaturesWithoutCatalog(t *testing.T) {
 	}{
 		{"go.test.windows-arm64.zip", "test", false},
 		{"go.test.windows-arm64.zip", "real", true},
-		{"go.test.linux-amd64.tar.gz", "real", false},
-		{"go.test.darwin-arm64.tar.gz", "real", false},
+		{"go.test.linux-amd64.tar.gz", "test", false},
+		{"go.test.darwin-arm64.tar.gz", "real", true},
 	} {
 		t.Run(tt.name+"/"+tt.signType, func(t *testing.T) {
 			*signType, *dryRun = tt.signType, tt.dryRun
@@ -50,7 +51,7 @@ func TestArchiveSignaturesWithoutCatalog(t *testing.T) {
 	}
 }
 
-func TestWindowsArchiveCatalog(t *testing.T) {
+func TestArchiveCatalog(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires the Windows SDK")
 	}
@@ -59,55 +60,101 @@ func TestWindowsArchiveCatalog(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	signingType, dry, dest := *signType, *dryRun, *destinationDir
-	t.Cleanup(func() { *signType, *dryRun, *destinationDir = signingType, dry, dest })
+	signingType, dry, dest, temp := *signType, *dryRun, *destinationDir, *tempDir
+	t.Cleanup(func() { *signType, *dryRun, *destinationDir, *tempDir = signingType, dry, dest, temp })
 	*signType, *dryRun = "real", false
-	*destinationDir = t.TempDir()
-	const name = "go.test.windows-arm64.zip"
-	a := &archive{name: name, path: filepath.Join(t.TempDir(), name), workDir: t.TempDir(), archiveType: zipArchive}
-	if err := withZipCreate(a.path, func(zw *zip.Writer) error {
-		w, err := zw.Create("go/bin/go.exe")
+	*destinationDir, *tempDir = t.TempDir(), t.TempDir()
+	for _, name := range []string{"go.test.windows-arm64.zip", "go.test.linux-amd64.tar.gz", "go.test.darwin-arm64.tar.gz", "go.test.src.tar.gz"} {
+		t.Run(name, func(t *testing.T) {
+			a, err := newArchive(filepath.Join(t.TempDir(), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepareTestArchive(t, a)
+			files, err := a.prepareArchiveSignatures(t.Context())
+			if err != nil || len(files) != 2 || files[0].fullPath != a.sigPath() {
+				t.Fatalf("preparing archive signatures: %v, %v", files, err)
+			}
+			if f := files[1]; filepath.Base(f.fullPath) != name+".cat" || f.authenticode != windowsSigningProfile {
+				t.Fatalf("unexpected catalog signing request: %+v", f)
+			}
+			if err := a.copyToDestination(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if a.repackedPath == "" {
+				// For Linux and source the input is the final archive. Change a byte in
+				// the input so it can serve as the negative control, like a pre-repack ZIP.
+				data, err := os.ReadFile(a.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data[0] ^= 1
+				if err := os.WriteFile(a.path, data, 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const check = `$ErrorActionPreference = 'Stop'
+$catalog = $env:TEST_ARCHIVE + '.cat'
+$published = Test-FileCatalog -Path $env:TEST_ARCHIVE -CatalogFilePath $catalog -Detailed
+$other = Test-FileCatalog -Path $env:OTHER_ARCHIVE -CatalogFilePath $catalog -Detailed
+"$($published.Status) $($published.HashAlgorithm) $($published.CatalogItems.Keys) $($other.Status)"`
+			cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check)
+			cmd.Dir = *destinationDir
+			cmd.Env = append(cmd.Environ(), "PSModulePath=", "TEST_ARCHIVE="+name, "OTHER_ARCHIVE="+a.path)
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "Valid SHA256 "+name+" ValidationFailed" {
+				t.Fatalf("checking the published archive against its catalog: %s (%v)", out, err)
+			}
+		})
+	}
+}
+
+func prepareTestArchive(t *testing.T, a *archive) {
+	t.Helper()
+	writeZip := func(path, entry, contents string) error {
+		return withZipCreate(path, func(zw *zip.Writer) error {
+			w, err := zw.Create(entry)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(w, contents)
+			return err
+		})
+	}
+	const original = "original executable"
+	if a.archiveType == zipArchive {
+		if err := writeZip(a.path, "go/bin/go.exe", original); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := withTarGzCreate(a.path, func(tw *tar.Writer) error {
+		err := tw.WriteHeader(&tar.Header{Name: "go/bin/go", Mode: 0o755, Size: int64(len(original))})
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(w, "original executable")
+		_, err = io.WriteString(tw, original)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx := t.Context()
-	entries, err := a.prepareEntriesToSign(ctx)
+	if a.archiveType != zipArchive && !a.archiveMacOS {
+		return
+	}
+	entries, err := a.prepareEntriesToSign(t.Context())
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("preparing executable: %v, %v", entries, err)
 	}
-	if err := os.WriteFile(entries[0].fullPath, []byte("replacement executable"), 0o666); err != nil {
+	const replacement = "replacement executable"
+	if a.archiveMacOS {
+		if err := writeZip(entries[0].fullPath, "go", replacement); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.prepareIndividualNotarize(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(entries[0].fullPath, []byte(replacement), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.repackSignedEntries(ctx); err != nil {
+	if err := a.repackSignedEntries(t.Context()); err != nil {
 		t.Fatal(err)
-	}
-
-	files, err := a.prepareArchiveSignatures(ctx)
-	if err != nil || len(files) != 2 || files[0].fullPath != a.sigPath() {
-		t.Fatalf("preparing archive signatures: %v, %v", files, err)
-	}
-	if f := files[1]; filepath.Base(f.fullPath) != name+".cat" || f.authenticode != entries[0].authenticode {
-		t.Fatalf("unexpected catalog signing request: %+v", f)
-	}
-	if err := a.copyToDestination(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// Check the catalog as a Windows consumer would, against the ZIP that will be published.
-	const check = `$ErrorActionPreference = 'Stop'
-$catalog = $env:TEST_ZIP + '.cat'
-$published = Test-FileCatalog -Path $env:TEST_ZIP -CatalogFilePath $catalog -Detailed
-$original = Test-FileCatalog -Path $env:ORIGINAL_ZIP -CatalogFilePath $catalog -Detailed
-"$($published.Status) $($published.HashAlgorithm) $($published.CatalogItems.Keys) $($original.Status)"`
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check)
-	cmd.Dir = *destinationDir
-	cmd.Env = append(cmd.Environ(), "PSModulePath=", "TEST_ZIP="+name, "ORIGINAL_ZIP="+a.path)
-	out, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "Valid SHA256 "+name+" ValidationFailed" {
-		t.Fatalf("checking the catalog against the repacked ZIP: %s (%v)", out, err)
 	}
 }

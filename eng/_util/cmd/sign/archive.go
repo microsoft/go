@@ -25,7 +25,7 @@ type archiveType int
 const (
 	// zipArchive is a Windows zip archive.
 	zipArchive archiveType = iota
-	// tarGzArchive is a macOS or Linux tar.gz archive.
+	// tarGzArchive is a macOS, Linux, or source tar.gz archive.
 	tarGzArchive
 )
 
@@ -45,7 +45,7 @@ type archive struct {
 	// notarizedPath is a repacked archive that has also had the notarization ticket attached.
 	// Assigned upon completion.
 	notarizedPath string
-	// catalogPath is populated only when submitting a Windows ZIP catalog for real signing.
+	// catalogPath is populated only when submitting an archive catalog for real signing.
 	catalogPath string
 }
 
@@ -449,9 +449,7 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 			authenticode: "LinuxSignManagedLanguageCompiler",
 		},
 	}
-	// Windows users can verify the toolchain ZIP without PGP. The native catalog
-	// verifier is Windows-only, so keep using PGP for Linux and macOS tarballs.
-	if a.archiveType == zipArchive && *signType == "real" && !*dryRun {
+	if *signType == "real" && !*dryRun {
 		if err := a.createWindowsCatalog(ctx); err != nil {
 			return nil, err
 		}
@@ -465,6 +463,7 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 }
 
 func (a *archive) createWindowsCatalog(ctx context.Context) error {
+	// Until MicroBuild signs it, the .sig input is a copy of the final archive in workDir.
 	// Use a hash tag for SignTool and a FilePath attribute for Test-FileCatalog.
 	cdf := fmt.Sprintf(`[CatalogHeader]
 Name=%[1]s.cat
@@ -474,7 +473,7 @@ HashAlgorithms=SHA256
 [CatalogFiles]
 <HASH>archive=%[2]s
 <HASH>archiveATTR1=0x10010001:FilePath:%[1]s
-`, a.name, filepath.Base(a.repackedPath))
+`, a.name, filepath.Base(a.sigPath()))
 	if err := os.WriteFile(filepath.Join(a.workDir, "archive.cdf"), []byte(cdf), 0o666); err != nil {
 		return err
 	}
