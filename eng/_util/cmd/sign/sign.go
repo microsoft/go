@@ -30,8 +30,8 @@ Signs in multiple passes. Some steps only apply to certain types of archives:
 1. Archive entries. Extracts specific entries from inside each archive, signs, and repacks.
 2. Notarize. macOS archives get a notarization ticket attached to the tar.gz.
 3. Signatures. Prepares PGP signatures and Authenticode catalogs for each archive.
-   Test and dry runs use Windows SDK MakeCat if available, but do not publish unsigned
-   catalogs. Real signing requires MakeCat on PATH.
+   Test and dry runs include unsigned catalogs when Windows SDK MakeCat is available.
+   Real signing requires MakeCat on PATH.
 4. Locally creates a .sha256 file for each archive.
 
 See /eng/_util/cmd/sign/README.md for more information.

@@ -45,7 +45,7 @@ type archive struct {
 	// notarizedPath is a repacked archive that has also had the notarization ticket attached.
 	// Assigned upon completion.
 	notarizedPath string
-	// catalogPath is populated only when submitting an archive catalog for real signing.
+	// catalogPath is populated when MakeCat generates a catalog for the archive.
 	catalogPath string
 }
 
@@ -458,9 +458,7 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 		}
 		return nil, err
 	}
-	if realSigning {
-		a.catalogPath = catalogPath
-	}
+	a.catalogPath = catalogPath
 	return append(files, &fileToSign{
 		originalPath: a.path,
 		fullPath:     catalogPath,

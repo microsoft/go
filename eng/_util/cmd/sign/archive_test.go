@@ -110,8 +110,7 @@ func TestArchiveCatalog(t *testing.T) {
 			if f := files[1]; filepath.Base(f.fullPath) != name+".cat" || f.authenticode != windowsSigningProfile {
 				t.Fatalf("unexpected catalog signing request: %+v", f)
 			}
-			rehearsal := tt.signType == "test" || tt.dryRun
-			if rehearsal {
+			if tt.signType == "test" || tt.dryRun {
 				if err := sign(t.Context(), "4-Sigs", files); err != nil {
 					t.Fatal(err)
 				}
@@ -120,12 +119,6 @@ func TestArchiveCatalog(t *testing.T) {
 				t.Fatal(err)
 			}
 			catalog := filepath.Join(*destinationDir, name+".cat")
-			if rehearsal {
-				if _, err := os.Stat(catalog); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("unsigned catalog must stay in the working directory: %v", err)
-				}
-				catalog = files[1].fullPath
-			}
 			if a.repackedPath == "" {
 				// For Linux and source the input is the final archive. Change a byte in
 				// the input so it can serve as the negative control, like a pre-repack ZIP.
