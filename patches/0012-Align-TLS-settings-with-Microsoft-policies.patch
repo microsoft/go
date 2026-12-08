@@ -13,10 +13,11 @@ Subject: [PATCH] Align TLS settings with Microsoft policies
  src/crypto/tls/handshake_server_tls13.go |  22 +-
  src/crypto/tls/handshake_test.go         |   3 +
  src/crypto/tls/microsoft_test.go         | 483 +++++++++++++++++++++++
+ src/crypto/tls/policy_test.go            |  14 +-
  src/crypto/tls/schannel_windows.go       |   7 +
  src/crypto/tls/tls_test.go               |   9 +-
  src/internal/godebugs/table.go           |   2 +
- 12 files changed, 754 insertions(+), 28 deletions(-)
+ 13 files changed, 766 insertions(+), 30 deletions(-)
  create mode 100644 src/crypto/tls/defaults_microsoft.go
  create mode 100644 src/crypto/tls/microsoft_test.go
 
@@ -893,6 +894,47 @@ index 0000000000000000000000000000000000000000..ddd4fdeae93d932ee67f3c8cb760165b
 +func enableMicrosoftProfile(t *testing.T) {
 +	t.Setenv("GODEBUG", strings.ReplaceAll(os.Getenv("GODEBUG"), "ms_tlsprofile=off", "")+",ms_tlsprofile=default")
 +}
+diff --git a/src/crypto/tls/policy_test.go b/src/crypto/tls/policy_test.go
+index a5e445226ac427e78c86262604deef1074d856b3..97df9ec6eb6f90c755b22937be3c92bd603d7d38 100644
+--- a/src/crypto/tls/policy_test.go
++++ b/src/crypto/tls/policy_test.go
+@@ -226,6 +226,11 @@ func TestPolicyHandshake(t *testing.T) {
+ 				MinVersion: VersionTLS10}
+ 			clientConfig := &Config{InsecureSkipVerify: true, ServerName: "servername",
+ 				MinVersion: VersionTLS10, MaxVersion: test.maxVersion, Time: testTime}
++			if test.maxVersion < VersionTLS12 {
++				// The default cipher suites may not include any for TLS 1.0 or 1.1.
++				suites := []uint16{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA}
++				clientConfig.CipherSuites, serverConfig.CipherSuites = suites, suites
++			}
+ 			ss, cs, err := testHandshake(t, clientConfig, serverConfig)
+ 			if test.wantErr != "" {
+ 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+@@ -295,6 +300,10 @@ func TestPolicyCertificateSelection(t *testing.T) {
+ 				Time: testTime, MinVersion: VersionTLS10}
+ 			clientConfig := &Config{InsecureSkipVerify: true, MinVersion: VersionTLS10,
+ 				MaxVersion: version, Time: testTime}
++			if version < VersionTLS12 {
++				suites := []uint16{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA}
++				clientConfig.CipherSuites, serverConfig.CipherSuites = suites, suites
++			}
+ 			_, cs, err := testHandshake(t, clientConfig, serverConfig)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -407,10 +416,11 @@ func TestPolicyLegacyClientCertificate(t *testing.T) {
+ 	c, s := localPipe(t)
+ 	defer c.Close()
+ 	defer s.Close()
++	suites := []uint16{TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA}
+ 	serverConfig := &Config{Certificates: []Certificate{testRSA2048Cert}, Time: testTime,
+-		MinVersion: VersionTLS10, ClientAuth: RequireAnyClientCert}
++		MinVersion: VersionTLS10, CipherSuites: suites, ClientAuth: RequireAnyClientCert}
+ 	clientConfig := &Config{InsecureSkipVerify: true, Time: testTime,
+-		MinVersion: VersionTLS10, MaxVersion: VersionTLS11,
++		MinVersion: VersionTLS10, MaxVersion: VersionTLS11, CipherSuites: suites,
+ 		GetClientCertificate: func(*CertificateRequestInfo) (*Certificate, error) {
+ 			return &testECDSAP256Cert, nil
+ 		}}
 diff --git a/src/crypto/tls/schannel_windows.go b/src/crypto/tls/schannel_windows.go
 index cccfb8866f88ab0ac13e7679e433ba4369d9fbab..b2896e95e74686b3c07ae46e3b95d2877b694593 100644
 --- a/src/crypto/tls/schannel_windows.go
