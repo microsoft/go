@@ -14,17 +14,17 @@ Subject: [PATCH] Align TLS settings with Microsoft policies
  src/crypto/tls/handshake_test.go         |   3 +
  src/crypto/tls/microsoft_test.go         | 483 +++++++++++++++++++++++
  src/crypto/tls/schannel_windows.go       |   7 +
- src/crypto/tls/tls_test.go               |   5 +-
+ src/crypto/tls/tls_test.go               |   9 +-
  src/internal/godebugs/table.go           |   2 +
- 12 files changed, 752 insertions(+), 26 deletions(-)
+ 12 files changed, 754 insertions(+), 28 deletions(-)
  create mode 100644 src/crypto/tls/defaults_microsoft.go
  create mode 100644 src/crypto/tls/microsoft_test.go
 
 diff --git a/doc/godebug.md b/doc/godebug.md
-index f6198735eac49219e8eecf30de716309076772da..d5a0e5c96571cde084ac7e30e8702c259ea20dc4 100644
+index 091c3624cb74f296081f3de79efe80367556d498..7292e43464741c25692009f62073e0af412e1b22 100644
 --- a/doc/godebug.md
 +++ b/doc/godebug.md
-@@ -213,6 +213,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
+@@ -237,6 +237,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
  to `cryptocustomrand=0`, ignoring the random parameters. Using `cryptocustomrand=1`
  reverts to the pre-Go 1.26 behavior.
  
@@ -41,10 +41,10 @@ index f6198735eac49219e8eecf30de716309076772da..d5a0e5c96571cde084ac7e30e8702c25
  
  Go 1.25 added a new `decoratemappings` setting that controls whether the Go
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index f6926f1aa5a4d215767f611aa81baf66395bb617..10aacdb59e7154b75c009978cd390a9fbabb60c1 100644
+index 9cb49c83d3a5db3824b77435752043854c9623a7..ead0a0c306becfbb80b111365e77f1753ff193a0 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
-@@ -1192,7 +1192,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
+@@ -1199,7 +1199,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
  	}
  	if fips140tls.Required() {
  		cipherSuites = slices.DeleteFunc(cipherSuites, func(id uint16) bool {
@@ -61,14 +61,18 @@ index f6926f1aa5a4d215767f611aa81baf66395bb617..10aacdb59e7154b75c009978cd390a9f
  	}
  	return cipherSuites
 diff --git a/src/crypto/tls/defaults.go b/src/crypto/tls/defaults.go
-index 8de8d7e0934b07ed68c2b513fde7e6f263a6ad13..a73737e95c30599c42c11f9c0f401afca6b52bfa 100644
+index 31b2324ad41661464e13646dc0447aabe9ed478d..b72eb543406aa53db565d3d15a3057392dc2b912 100644
 --- a/src/crypto/tls/defaults.go
 +++ b/src/crypto/tls/defaults.go
-@@ -15,10 +15,25 @@ import (
+@@ -15,6 +15,7 @@ import (
  
  var tlsmlkem = godebug.New("tlsmlkem")
  var tlssecpmlkem = godebug.New("tlssecpmlkem")
 +var ms_tlsx25519 = godebug.New("ms_tlsx25519")
+ 
+ // With tlsdemote256ecc=0, X25519 and P-256 precede P-384 and P-521, and
+ // the default client sends an initial X25519 key share.
+@@ -22,7 +23,21 @@ var tlsdemote256ecc = godebug.New("tlsdemote256ecc")
  
  // defaultCurvePreferences is the default set of supported key exchanges, as
  // well as the preference order.
@@ -88,10 +92,10 @@ index 8de8d7e0934b07ed68c2b513fde7e6f263a6ad13..a73737e95c30599c42c11f9c0f401afc
 +}
 +
 +func upstreamCurvePreferences() []CurveID {
- 	switch {
- 	// tlsmlkem=0 restores the pre-Go 1.24 default.
- 	case tlsmlkem.Value() == "0":
-@@ -59,19 +74,35 @@ var tlsrsakex = godebug.New("tlsrsakex")
+ 	classical := []CurveID{CurveP384, CurveP521, X25519, CurveP256}
+ 	if tlsdemote256ecc.Value() == "0" {
+ 		classical = []CurveID{X25519, CurveP256, CurveP384, CurveP521}
+@@ -64,19 +79,35 @@ var tlsrsakex = godebug.New("tlsrsakex")
  var tls3des = godebug.New("tls3des")
  
  func supportedCipherSuites(aesGCMPreferred bool) []uint16 {
@@ -294,10 +298,10 @@ index 0000000000000000000000000000000000000000..6a3dddaf6b0ed11cc7a9e0d9a553eacf
 +	TLS_RSA_WITH_RC4_128_SHA:         true,
 +}
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 4ce367237f343dad7a0f73610ba7f042c19eb534..cd2d724f2df7b93d0fd51b72bfdd508514e6eab1 100644
+index 0ed07b51214b90799a7562f060dea2970745eb76..af5778fe85eb7f8bd9fba016ee28ac216fbcfafa 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -130,12 +130,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -141,12 +141,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  			hello.cipherSuites = nil
  		}
  
@@ -324,9 +328,9 @@ index 4ce367237f343dad7a0f73610ba7f042c19eb534..cd2d724f2df7b93d0fd51b72bfdd5085
 +			}
  		}
  
- 		if len(hello.supportedCurves) == 0 {
+ 		keyShareKeys, hello.keyShares, err = config.clientKeyShares(hello.supportedCurves)
 diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
-index e7de0b59119b8ab011a27aa2fb6aaa85e588f731..d9d1406371d13c46ae2f85bb8441d055e471b4a1 100644
+index 60f27015aeaa247e38decefa36c0a1c906321658..12ab84b4a7aec1b3e3fc4da65824bb7c34091c54 100644
 --- a/src/crypto/tls/handshake_client_test.go
 +++ b/src/crypto/tls/handshake_client_test.go
 @@ -2704,9 +2704,20 @@ func testTLS13OnlyClientHelloCipherSuite(t *testing.T, ciphers []uint16) {
@@ -354,7 +358,7 @@ index e7de0b59119b8ab011a27aa2fb6aaa85e588f731..d9d1406371d13c46ae2f85bb8441d055
  			if len(chi.CipherSuites) != len(expectedCiphersuites) {
  				t.Errorf("only TLS 1.3 suites should be advertised, got=%x", chi.CipherSuites)
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index c88871127ae8bb6fdd2a2ec977d6eb99c56c1ad4..0cf273a2e299c4c91a98f4904456c70e512949c0 100644
+index c50b633e67a223e1b49071724925ae5019d0dca1..c04446fa658f6435f3e0ba236c33fbe17086b173 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
 @@ -176,12 +176,22 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
@@ -387,10 +391,10 @@ index c88871127ae8bb6fdd2a2ec977d6eb99c56c1ad4..0cf273a2e299c4c91a98f4904456c70e
  	for _, suiteID := range preferenceList {
  		hs.suite = mutualCipherSuiteTLS13(hs.clientHello.cipherSuites, suiteID)
 diff --git a/src/crypto/tls/handshake_test.go b/src/crypto/tls/handshake_test.go
-index 7cf0ee2343b132e51a39bc15f7b81679cb199535..7301d82d0e6c353d23e0af9a69eda879efe4ed89 100644
+index 7f3fc5a4e2dbc5dff83de52f1e9f1bb6e5ec44f2..ce729628c81e6ab2f40fd9edf752169b72c7b377 100644
 --- a/src/crypto/tls/handshake_test.go
 +++ b/src/crypto/tls/handshake_test.go
-@@ -453,6 +453,9 @@ func runMain(m *testing.M) int {
+@@ -455,6 +455,9 @@ func runMain(m *testing.M) int {
  	// to use cryptotest.SetGlobalRandom instead.
  	os.Setenv("GODEBUG", "cryptocustomrand=1,"+os.Getenv("GODEBUG"))
  
@@ -402,7 +406,7 @@ index 7cf0ee2343b132e51a39bc15f7b81679cb199535..7301d82d0e6c353d23e0af9a69eda879
  		Rand:               zeroSource{},
 diff --git a/src/crypto/tls/microsoft_test.go b/src/crypto/tls/microsoft_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3cec5f29568673d1795b4634b64aab0c72ac46a
+index 0000000000000000000000000000000000000000..ddd4fdeae93d932ee67f3c8cb760165ba86c78e3
 --- /dev/null
 +++ b/src/crypto/tls/microsoft_test.go
 @@ -0,0 +1,483 @@
@@ -511,7 +515,7 @@ index 0000000000000000000000000000000000000000..e3cec5f29568673d1795b4634b64aab0
 +			},
 +			expectClient:   defaultWithPQ,
 +			expectSelected: X25519,
-+			expectHRR:      boring.Enabled && !boring.SupportsMLKEM768(),
++			expectHRR:      true,
 +		},
 +		{
 +			name: "ServerCurvePreferencesHRR",
@@ -908,37 +912,55 @@ index cccfb8866f88ab0ac13e7679e433ba4369d9fbab..b2896e95e74686b3c07ae46e3b95d287
  	cipherSuitesPreferenceOrderNoAES = cipherSuitesPreferenceOrder
  	defaultCipherSuitesTLS13NoAES = defaultCipherSuitesTLS13
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index e91474cf6b0ff80bf478d36ed93353333e9e4dc0..1fce3f8117735345dd95d81edae398a61aa4427e 100644
+index a197ebbca51de4b817f8c2e9724b6840f2658912..d2bdfd45dd788f12dbfdd140760fd56aec0f70d3 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
-@@ -2033,6 +2033,7 @@ func TestHandshakeMLKEM(t *testing.T) {
+@@ -2035,6 +2035,7 @@ func TestHandshakeMLKEM(t *testing.T) {
  	defaultWithPQ := []CurveID{X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
- 		X25519, CurveP256, CurveP384, CurveP521}
- 	defaultWithoutPQ := []CurveID{X25519, CurveP256, CurveP384, CurveP521}
+ 		CurveP384, CurveP521, X25519, CurveP256}
+ 	defaultWithoutPQ := []CurveID{CurveP384, CurveP521, X25519, CurveP256}
 +	savedGODEBUG := os.Getenv("GODEBUG")
  	var tests = []struct {
  		name           string
  		clientConfig   func(*Config)
-@@ -2143,7 +2144,7 @@ func TestHandshakeMLKEM(t *testing.T) {
+@@ -2102,7 +2103,7 @@ func TestHandshakeMLKEM(t *testing.T) {
+ 		{
+ 			name: "GODEBUG tlsdemote256ecc=0",
+ 			preparation: func(t *testing.T) {
+-				t.Setenv("GODEBUG", "tlsdemote256ecc=0")
++				t.Setenv("GODEBUG", savedGODEBUG+",tlsdemote256ecc=0")
+ 			},
+ 			serverConfig: func(config *Config) {
+ 				config.CurvePreferences = []CurveID{X25519}
+@@ -2191,7 +2192,7 @@ func TestHandshakeMLKEM(t *testing.T) {
  		{
  			name: "GODEBUG tlsmlkem=0",
  			preparation: func(t *testing.T) {
 -				t.Setenv("GODEBUG", "tlsmlkem=0")
-+				t.Setenv("GODEBUG", savedGODEBUG+","+"tlsmlkem=0")
++				t.Setenv("GODEBUG", savedGODEBUG+",tlsmlkem=0")
  			},
  			expectClient:   defaultWithoutPQ,
+ 			expectSelected: CurveP384,
+@@ -2199,7 +2200,7 @@ func TestHandshakeMLKEM(t *testing.T) {
+ 		{
+ 			name: "GODEBUG tlsmlkem=0 tlsdemote256ecc=0",
+ 			preparation: func(t *testing.T) {
+-				t.Setenv("GODEBUG", "tlsmlkem=0,tlsdemote256ecc=0")
++				t.Setenv("GODEBUG", savedGODEBUG+",tlsmlkem=0,tlsdemote256ecc=0")
+ 			},
+ 			expectClient:   []CurveID{X25519, CurveP256, CurveP384, CurveP521},
  			expectSelected: X25519,
-@@ -2151,7 +2152,7 @@ func TestHandshakeMLKEM(t *testing.T) {
+@@ -2207,7 +2208,7 @@ func TestHandshakeMLKEM(t *testing.T) {
  		{
  			name: "GODEBUG tlssecpmlkem=0",
  			preparation: func(t *testing.T) {
 -				t.Setenv("GODEBUG", "tlssecpmlkem=0")
-+				t.Setenv("GODEBUG", savedGODEBUG+","+"tlssecpmlkem=0")
++				t.Setenv("GODEBUG", savedGODEBUG+",tlssecpmlkem=0")
  			},
- 			expectClient:   []CurveID{X25519MLKEM768, X25519, CurveP256, CurveP384, CurveP521},
+ 			expectClient:   []CurveID{X25519MLKEM768, CurveP384, CurveP521, X25519, CurveP256},
  			expectSelected: X25519MLKEM768,
 diff --git a/src/internal/godebugs/table.go b/src/internal/godebugs/table.go
-index f0a1587abe7065ad7d370330fb5c32616ba1de0d..ccb2a42b68d5fe7f73664f6204804cc1f8785aba 100644
+index 2251bb628471236bc3a6d349dd1923980917252e..480d6e11f272438bbba201eea98def961dd84a07 100644
 --- a/src/internal/godebugs/table.go
 +++ b/src/internal/godebugs/table.go
 @@ -52,6 +52,8 @@ var All = []Info{
