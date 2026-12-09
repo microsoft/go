@@ -104,6 +104,24 @@ stages:
                         targetPath: '$(Pipeline.Workspace)/Binaries ${{ builder.id }}'
 
               - pwsh: |
+                  $kits = 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots'
+                  if (Test-Path $kits) {
+                    $root = (Get-Item $kits).GetValue('KitsRoot10')
+                    if ($root -and (Test-Path "$root\bin")) {
+                      $makecat = Get-ChildItem "$root\bin\10.*\x64\makecat.exe" |
+                        Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+                      if ($makecat) {
+                        Write-Host "##vso[task.prependpath]$($makecat.DirectoryName)"
+                        return
+                      }
+                    }
+                  }
+                  if ('$(SignType)' -eq 'real' -and !(Get-Command makecat.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+                    throw 'Windows SDK MakeCat not found'
+                  }
+                displayName: Locate Windows SDK MakeCat
+
+              - pwsh: |
                   eng/run.ps1 sign `
                     -files '$(Pipeline.Workspace)/Binaries */*' `
                     -sign-type '$(SignType)' `

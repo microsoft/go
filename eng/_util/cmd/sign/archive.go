@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -24,7 +25,7 @@ type archiveType int
 const (
 	// zipArchive is a Windows zip archive.
 	zipArchive archiveType = iota
-	// tarGzArchive is a macOS or Linux tar.gz archive.
+	// tarGzArchive is a macOS, Linux, or source tar.gz archive.
 	tarGzArchive
 )
 
@@ -44,9 +45,14 @@ type archive struct {
 	// notarizedPath is a repacked archive that has also had the notarization ticket attached.
 	// Assigned upon completion.
 	notarizedPath string
+	// catalogPath is populated when MakeCat generates a catalog for the archive.
+	catalogPath string
 }
 
-const signingWorkingDirPrefix = "sign-work-"
+const (
+	signingWorkingDirPrefix = "sign-work-"
+	windowsSigningProfile   = "Microsoft400"
+)
 
 func newArchive(p string) (*archive, error) {
 	name := filepath.Base(p)
@@ -114,7 +120,7 @@ func (a *archive) entrySignInfo(name string) *fileToSign {
 			return &fileToSign{
 				originalPath: a.path,
 				fullPath:     filepath.Join(a.workDir, "extract", name),
-				authenticode: "Microsoft400",
+				authenticode: windowsSigningProfile,
 			}
 		}
 	} else if a.archiveMacOS {
@@ -436,13 +442,51 @@ func (a *archive) prepareArchiveSignatures(ctx context.Context) ([]*fileToSign, 
 	if err := copyFile(a.sigPath(), a.latestPath()); err != nil {
 		return nil, err
 	}
-	return []*fileToSign{
+	files := []*fileToSign{
 		{
 			originalPath: a.path,
 			fullPath:     a.sigPath(),
 			authenticode: "LinuxSignManagedLanguageCompiler",
 		},
-	}, nil
+	}
+	realSigning := *signType == "real" && !*dryRun
+	catalogPath, err := a.createWindowsCatalog(ctx)
+	if err != nil {
+		if !realSigning && errors.Is(err, exec.ErrNotFound) {
+			log.Printf("Skipping catalog for %q: Windows SDK MakeCat not found; catalog definition is in %q", a.name, a.workDir)
+			return files, nil
+		}
+		return nil, err
+	}
+	a.catalogPath = catalogPath
+	return append(files, &fileToSign{
+		originalPath: a.path,
+		fullPath:     catalogPath,
+		authenticode: windowsSigningProfile,
+	}), nil
+}
+
+func (a *archive) createWindowsCatalog(ctx context.Context) (string, error) {
+	// Until MicroBuild signs it, the .sig input is a copy of the final archive in workDir.
+	// Use a hash tag for SignTool and a FilePath attribute for Test-FileCatalog.
+	cdf := fmt.Sprintf(`[CatalogHeader]
+Name=%[1]s.cat
+CatalogVersion=2
+HashAlgorithms=SHA256
+
+[CatalogFiles]
+<HASH>archive=%[2]s
+<HASH>archiveATTR1=0x10010001:FilePath:%[1]s
+`, a.name, filepath.Base(a.sigPath()))
+	if err := os.WriteFile(filepath.Join(a.workDir, "archive.cdf"), []byte(cdf), 0o666); err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "makecat.exe", "-r", "archive.cdf")
+	cmd.Dir = a.workDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("creating catalog for %q with Windows SDK MakeCat: %w\n%s", a.name, err, out)
+	}
+	return filepath.Join(a.workDir, a.name+".cat"), nil
 }
 
 func (a *archive) copyToDestination(ctx context.Context) error {
@@ -460,6 +504,9 @@ func (a *archive) copyToDestination(ctx context.Context) error {
 	}
 	if err := copyFile(filepath.Join(*destinationDir, a.name+".sig"), a.sigPath()); err != nil {
 		return err
+	}
+	if a.catalogPath != "" {
+		return copyFile(filepath.Join(*destinationDir, a.name+".cat"), a.catalogPath)
 	}
 	return nil
 }
