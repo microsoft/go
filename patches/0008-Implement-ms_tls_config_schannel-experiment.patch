@@ -6,6 +6,7 @@ Subject: [PATCH] Implement ms_tls_config_schannel experiment
 ---
  src/crypto/tls/fips140_test.go                |  23 +-
  src/crypto/tls/handshake_client_test.go       |  21 ++
+ src/crypto/tls/policy_test.go                 |  13 +
  src/crypto/tls/schannel_disabled_test.go      |  11 +
  src/crypto/tls/schannel_windows.go            | 153 ++++++++++++
  src/crypto/tls/schannel_windows_test.go       | 226 ++++++++++++++++++
@@ -17,7 +18,7 @@ Subject: [PATCH] Implement ms_tls_config_schannel experiment
  .../syscall/windows/version_windows.go        |  11 +
  .../syscall/windows/version_windows_test.go   |   7 +
  .../syscall/windows/zsyscall_windows.go       |  16 ++
- 13 files changed, 536 insertions(+), 3 deletions(-)
+ 14 files changed, 549 insertions(+), 3 deletions(-)
  create mode 100644 src/crypto/tls/schannel_disabled_test.go
  create mode 100644 src/crypto/tls/schannel_windows.go
  create mode 100644 src/crypto/tls/schannel_windows_test.go
@@ -25,7 +26,7 @@ Subject: [PATCH] Implement ms_tls_config_schannel experiment
  create mode 100644 src/internal/goexperiment/exp_ms_tls_config_schannel_on.go
 
 diff --git a/src/crypto/tls/fips140_test.go b/src/crypto/tls/fips140_test.go
-index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00c37cba02 100644
+index 986f1a4bdfa37a8c29d8008269cbdbe2e5e61f2c..d8dc4fb0b2052d7b36102e16cebf7d0a02c1672a 100644
 --- a/src/crypto/tls/fips140_test.go
 +++ b/src/crypto/tls/fips140_test.go
 @@ -18,6 +18,7 @@ import (
@@ -57,7 +58,7 @@ index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00
  			serverConfig := testConfigFIPS140()
  			clientHello := &clientHelloMsg{
  				vers:                         VersionTLS12,
-@@ -764,6 +772,12 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+@@ -768,6 +776,12 @@ func TestFIPS140NoRestrictions(t *testing.T) {
  					serverConfig.MaxVersion = v
  					serverConfig.noFIPS140Restrictions = true
  
@@ -70,7 +71,7 @@ index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00
  					_, _, err := testHandshake(t, clientConfig, serverConfig)
  					if wantOptOutSuccess && err != nil {
  						t.Fatalf("got error %v, expected success", err)
-@@ -815,6 +829,9 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+@@ -819,6 +833,9 @@ func TestFIPS140NoRestrictions(t *testing.T) {
  
  			// TLS 1.3 non-FIPS 140 cipher suite (TLS_CHACHA20_POLY1305_SHA256):
  			// verify client offers it and server accepts it.
@@ -80,7 +81,7 @@ index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00
  			t.Run("TLS13ChaCha20ClientOffer", func(t *testing.T) {
  				c, s := net.Pipe()
  				defer c.Close()
-@@ -833,8 +850,8 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+@@ -837,8 +854,8 @@ func TestFIPS140NoRestrictions(t *testing.T) {
  				}
  				hello := msg.(*clientHelloMsg)
  				hasChaCha := slices.Contains(hello.cipherSuites, TLS_CHACHA20_POLY1305_SHA256)
@@ -91,7 +92,7 @@ index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00
  				}
  			})
  
-@@ -852,7 +869,7 @@ func TestFIPS140NoRestrictions(t *testing.T) {
+@@ -856,7 +873,7 @@ func TestFIPS140NoRestrictions(t *testing.T) {
  					supportedVersions:            []uint16{VersionTLS13},
  					supportedSignatureAlgorithms: allowedSignatureAlgorithmsFIPS,
  				}
@@ -101,7 +102,7 @@ index 8ee5811429d57c862003ddf6b3dc87167e3dccbd..7acd0f4eebd368e7fb81b89ad2555b00
  				} else {
  					testClientHelloFailure(t, serverConfig, clientHello, "no cipher suite supported by both client and server")
 diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
-index 1af8c13df2414edc95d74b92ff128ce4d22acee2..f1713e5a1a706e0230eb2a2365bee97892eab652 100644
+index ff0e814e1c59eeda0a1b2f580d25a2ba5217951f..7e6e28a06fb439f0e9f6c7798d58493dff413319 100644
 --- a/src/crypto/tls/handshake_client_test.go
 +++ b/src/crypto/tls/handshake_client_test.go
 @@ -20,6 +20,7 @@ import (
@@ -146,6 +147,58 @@ index 1af8c13df2414edc95d74b92ff128ce4d22acee2..f1713e5a1a706e0230eb2a2365bee978
  func TestRSAPSSKeyError(t *testing.T) {
  	// crypto/tls does not support the rsa_pss_pss_* SignatureSchemes. If support for
  	// public keys with OID RSASSA-PSS is added to crypto/x509, they will be misused with
+diff --git a/src/crypto/tls/policy_test.go b/src/crypto/tls/policy_test.go
+index de1640bafaf1cfb98eac3c65ca9f796861b9758c..607a5b3ef1a3e213bc2a1e3e27ef9d3d05db83a2 100644
+--- a/src/crypto/tls/policy_test.go
++++ b/src/crypto/tls/policy_test.go
+@@ -15,6 +15,7 @@ import (
+ 	"crypto/tls/internal/fips140tls"
+ 	"crypto/x509"
+ 	"fmt"
++	"internal/goexperiment"
+ 	"internal/testenv"
+ 	"io"
+ 	"os"
+@@ -128,6 +129,15 @@ func TestPolicySignatureAlgorithms(t *testing.T) {
+ 	}
+ }
+ 
++// Schannel may not enable any TLS 1.0 or 1.1 cipher suites by default.
++// Select one explicitly so the handshake reaches the certificate policy check.
++func setPolicyTestLegacyCipherSuite(client, server *Config, suite uint16) {
++	if goexperiment.MS_TLS_Config_Schannel && (client.MaxVersion == VersionTLS10 || client.MaxVersion == VersionTLS11) {
++		client.CipherSuites = []uint16{suite}
++		server.CipherSuites = client.CipherSuites
++	}
++}
++
+ func TestPolicyHandshake(t *testing.T) {
+ 	tests := []struct {
+ 		name       string
+@@ -160,6 +170,7 @@ func TestPolicyHandshake(t *testing.T) {
+ 				MinVersion: VersionTLS10}
+ 			clientConfig := &Config{InsecureSkipVerify: true, ServerName: "servername",
+ 				MinVersion: VersionTLS10, MaxVersion: test.maxVersion, Time: testTime}
++			setPolicyTestLegacyCipherSuite(clientConfig, serverConfig, TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA)
+ 			ss, cs, err := testHandshake(t, clientConfig, serverConfig)
+ 			if test.wantErr != "" {
+ 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+@@ -229,6 +240,7 @@ func TestPolicyCertificateSelection(t *testing.T) {
+ 				Time: testTime, MinVersion: VersionTLS10}
+ 			clientConfig := &Config{InsecureSkipVerify: true, MinVersion: VersionTLS10,
+ 				MaxVersion: version, Time: testTime}
++			setPolicyTestLegacyCipherSuite(clientConfig, serverConfig, TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA)
+ 			_, cs, err := testHandshake(t, clientConfig, serverConfig)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -348,6 +360,7 @@ func TestPolicyLegacyClientCertificate(t *testing.T) {
+ 		GetClientCertificate: func(*CertificateRequestInfo) (*Certificate, error) {
+ 			return &testECDSAP256Cert, nil
+ 		}}
++	setPolicyTestLegacyCipherSuite(clientConfig, serverConfig, TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA)
+ 	done := make(chan struct{})
+ 	go func() {
+ 		defer close(done)
 diff --git a/src/crypto/tls/schannel_disabled_test.go b/src/crypto/tls/schannel_disabled_test.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..d598d48dedf762be939e694733c8fc105b7c76a4
@@ -555,7 +608,7 @@ index 0000000000000000000000000000000000000000..b0bfaefadc6f4ebf1e8e331d52086d07
 +	}
 +}
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index 1427b1853b13a1fb5c328230b7261aeaac672425..72bffc36990c3cd201cbd8b507f6dea1c54141d9 100644
+index 7cce52987da4e53d5788e876e3dbc3640bda33eb..a7a0b3692f2abf8de675d90615920bac91cf5bf3 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -24,6 +24,7 @@ import (

@@ -101,14 +101,17 @@ func main() {
 	case "darwin":
 		// Darwin builders need more time for cmd/go script tests.
 		if goarch == "amd64" {
-			timeoutScale *= 3
+			timeoutScale *= 4
 		} else {
 			timeoutScale *= 2
 		}
 	case "linux":
 		// Linux builders need more time for cmd/go script tests.
-		timeoutScale *= 2
-
+		if *fipsMode {
+			timeoutScale *= 3
+		} else {
+			timeoutScale *= 2
+		}
 	}
 
 	if timeoutScale != 1 {
