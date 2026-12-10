@@ -410,6 +410,8 @@ These resources may help:
 For specific guidance within Microsoft:
 
 - Read [Microsoft.Security.Cryptography.10010 on the Liquid Microsoft-internal site.][msc10010]
+- Read [SDL Cryptography Guidance on the eng.ms Microsoft-internal site.][sdl-cryptography-guidance]
+    - Read [Go TLS specific guidance on eng.ms][sdl-cryptography-guidance-go-tls]
 - Contact the crypto board
 
 ## Disabling `systemcrypto`
@@ -433,3 +435,5 @@ The [project README](/README.md) provides more links to specialized documentatio
 We recommend reading this migration guide for a broad overview of the process, then following applicable links in this document and the README for more specific details.
 
 [msc10010]: https://liquid.microsoft.com/Web/Object/Read/MS.Security/Requirements/Microsoft.Security.Cryptography.10010
+[sdl-cryptography-guidance]: https://eng.ms/docs/microsoft-security/ciso-organization/sr-assurance/cspa/sdl-home/sdl-home/cryptoguidance/index.html
+[sdl-cryptography-guidance-go-tls]: https://eng.ms/docs/microsoft-security/ciso-organization/sr-assurance/cspa/sdl-home/sdl-home/cryptoguidance/encryptdataintransitguidancetlsgolang.html
