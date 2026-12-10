@@ -435,5 +435,5 @@ The [project README](/README.md) provides more links to specialized documentatio
 We recommend reading this migration guide for a broad overview of the process, then following applicable links in this document and the README for more specific details.
 
 [msc10010]: https://liquid.microsoft.com/Web/Object/Read/MS.Security/Requirements/Microsoft.Security.Cryptography.10010
-[sdl-cryptography-guidance]: https://eng.ms/docs/microsoft-security/ciso-organization/sr-assurance/cspa/sdl-home/sdl-home/cryptoguidance/index.html
-[sdl-cryptography-guidance-go-tls]: https://eng.ms/docs/microsoft-security/ciso-organization/sr-assurance/cspa/sdl-home/sdl-home/cryptoguidance/encryptdataintransitguidancetlsgolang.html
+[sdl-cryptography-guidance]: https://eng.ms/cid/b5437122-538b-4385-9064-e808af077d57/fid/8d1c15599a45f916f3f2d25b7b9a5418683a2bec5a6e139b9848665804343ba8
+[sdl-cryptography-guidance-go-tls]: https://eng.ms/cid/b5437122-538b-4385-9064-e808af077d57/fid/93e418815c8fd7b413ba8f1848735f11b19f462236954209f8dd5256d3f7c9fa
