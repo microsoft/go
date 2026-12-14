@@ -12,19 +12,19 @@ Subject: [PATCH] Align TLS settings with Microsoft policies
  src/crypto/tls/handshake_client_test.go       |  17 +-
  src/crypto/tls/handshake_server_tls13.go      |  22 +-
  src/crypto/tls/handshake_test.go              |   3 +
- src/crypto/tls/microsoft_test.go              | 643 ++++++++++++++++++
+ src/crypto/tls/microsoft_test.go              | 655 ++++++++++++++++++
  src/crypto/tls/schannel_windows.go            |   7 +
  src/internal/godebugs/table.go                |   2 +
  src/net/http/internal/http2/transport_test.go |   2 +
- 12 files changed, 915 insertions(+), 24 deletions(-)
+ 12 files changed, 927 insertions(+), 24 deletions(-)
  create mode 100644 src/crypto/tls/defaults_microsoft.go
  create mode 100644 src/crypto/tls/microsoft_test.go
 
 diff --git a/doc/godebug.md b/doc/godebug.md
-index 8e7b2b3ff61c3aff1cbc35bed3f346614da8f6fb..7fbb3216d7017636042794dfbaf407ea06de87f9 100644
+index dce24c29b863cb66876ce2cb19e188b6637667f9..ede11f6a1d2eb41ceb2c9b7f09292f55696bf4b9 100644
 --- a/doc/godebug.md
 +++ b/doc/godebug.md
-@@ -282,6 +282,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
+@@ -310,6 +310,15 @@ APIs ignore the random `io.Reader` parameter. For Go 1.26, it defaults
  to `cryptocustomrand=0`, ignoring the random parameters. Using `cryptocustomrand=1`
  reverts to the pre-Go 1.26 behavior.
  
@@ -41,10 +41,10 @@ index 8e7b2b3ff61c3aff1cbc35bed3f346614da8f6fb..7fbb3216d7017636042794dfbaf407ea
  
  Go 1.25 added a new `decoratemappings` setting that controls whether the Go
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index 9e8020611643540bbbfff27fb1cb5217e990ca1b..58e4938d0fc671c409c398bf0e455f48947a55ac 100644
+index 752600a98e1f2599d56219ce525663bbe103c2a1..b80697e63490ec3fc9d3424dfd02b1f41694f47d 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
-@@ -1241,7 +1241,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
+@@ -1248,7 +1248,14 @@ func (c *Config) cipherSuites(aesGCMPreferred bool) []uint16 {
  	}
  	if fips140Restrictions(c.noFIPS140Restrictions) {
  		cipherSuites = slices.DeleteFunc(cipherSuites, func(id uint16) bool {
@@ -61,10 +61,10 @@ index 9e8020611643540bbbfff27fb1cb5217e990ca1b..58e4938d0fc671c409c398bf0e455f48
  	}
  	return cipherSuites
 diff --git a/src/crypto/tls/defaults.go b/src/crypto/tls/defaults.go
-index 98cb6e11708bbfa261bbee60c71ab7ceaf2ead03..fe7a3061812b08b7854638f18b48379cfda9f952 100644
+index c4ed918d6ad6f5bec6461ada74b243319bf25045..e649fd18c09ae71814e17c68cd81460a1f517eab 100644
 --- a/src/crypto/tls/defaults.go
 +++ b/src/crypto/tls/defaults.go
-@@ -18,6 +18,7 @@ var tlsmlkem = godebug.New("tlsmlkem")
+@@ -22,6 +22,7 @@ var tlsdemote256ecc = godebug.New("tlsdemote256ecc")
  
  // tlssecpmlkem=0 restores the pre-Go 1.26 default key exchanges.
  var tlssecpmlkem = godebug.New("tlssecpmlkem")
@@ -72,7 +72,7 @@ index 98cb6e11708bbfa261bbee60c71ab7ceaf2ead03..fe7a3061812b08b7854638f18b48379c
  
  // tlsechgrease=0 disables sending a GREASE'd encrypted_client_hello extension
  // on outer ClientHellos when no ECHConfigList is configured, restoring the
-@@ -27,10 +28,12 @@ var tlsechgrease = godebug.New("tlsechgrease")
+@@ -31,10 +32,12 @@ var tlsechgrease = godebug.New("tlsechgrease")
  // defaultCurveEnabled returns whether the key exchange c is enabled by default.
  func defaultCurveEnabled(c CurveID) bool {
  	switch c {
@@ -87,17 +87,17 @@ index 98cb6e11708bbfa261bbee60c71ab7ceaf2ead03..fe7a3061812b08b7854638f18b48379c
  	case SecP256r1MLKEM768, SecP384r1MLKEM1024:
  		return tlsmlkem.Value() != "0" && tlssecpmlkem.Value() != "0"
  	default:
-@@ -41,6 +44,9 @@ func defaultCurveEnabled(c CurveID) bool {
- // curvePreferenceOrder is the fixed preference order of key exchanges. It must
+@@ -45,6 +48,9 @@ func defaultCurveEnabled(c CurveID) bool {
+ // curvePreferenceOrder is the preference order of key exchanges. It must
  // include every supported key exchange.
  func curvePreferenceOrder() []CurveID {
 +	if ms_tlsprofile.Value() != "off" {
 +		return microsoftCurvePreferences()
 +	}
- 	return []CurveID{
- 		X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024,
- 		X25519, CurveP256, CurveP384, CurveP521,
-@@ -52,7 +58,7 @@ func curvePreferenceOrder() []CurveID {
+ 	classical := []CurveID{CurveP384, CurveP521, X25519, CurveP256}
+ 	if tlsdemote256ecc.Value() == "0" {
+ 		classical = []CurveID{X25519, CurveP256, CurveP384, CurveP521}
+@@ -59,7 +65,7 @@ func curvePreferenceOrder() []CurveID {
  // CertificateRequest. The two fields are merged to match with TLS 1.3.
  // Note that in TLS 1.2, the ECDSA algorithms are not constrained to P-256, etc.
  func defaultSupportedSignatureAlgorithms() []SignatureScheme {
@@ -106,7 +106,7 @@ index 98cb6e11708bbfa261bbee60c71ab7ceaf2ead03..fe7a3061812b08b7854638f18b48379c
  		MLDSA44,
  		MLDSA65,
  		MLDSA87,
-@@ -69,20 +75,38 @@ func defaultSupportedSignatureAlgorithms() []SignatureScheme {
+@@ -76,20 +82,38 @@ func defaultSupportedSignatureAlgorithms() []SignatureScheme {
  		PKCS1WithSHA1,
  		ECDSAWithSHA1,
  	}
@@ -321,10 +321,10 @@ index 0000000000000000000000000000000000000000..47cda5674f541536b204c4208990a129
 +	return disabled
 +}()
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 34e1637a9562c022c8ed1efc43a6531c127dac40..906f4fe2a1ba7a4b98c771a37cb33b18317cc5ac 100644
+index 08193fa9d2eade6ea145682ea47dd8f8ab45b3f4..7c72328532d19ea56973563cb081b4762e319adb 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -131,12 +131,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -138,12 +138,21 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  			hello.cipherSuites = nil
  		}
  
@@ -351,9 +351,9 @@ index 34e1637a9562c022c8ed1efc43a6531c127dac40..906f4fe2a1ba7a4b98c771a37cb33b18
 +			}
  		}
  
- 		if len(hello.supportedCurves) == 0 {
+ 		keyShareKeys, hello.keyShares, err = config.clientKeyShares(hello.supportedCurves)
 diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
-index f1713e5a1a706e0230eb2a2365bee97892eab652..1d4080a37051a3a01ba664f3cfa51094ade86766 100644
+index 7e6e28a06fb439f0e9f6c7798d58493dff413319..d9baf5cf7914016e6e69953fec89c02b4f9d2704 100644
 --- a/src/crypto/tls/handshake_client_test.go
 +++ b/src/crypto/tls/handshake_client_test.go
 @@ -2749,9 +2749,20 @@ func testTLS13OnlyClientHelloCipherSuite(t *testing.T, ciphers []uint16) {
@@ -381,10 +381,10 @@ index f1713e5a1a706e0230eb2a2365bee97892eab652..1d4080a37051a3a01ba664f3cfa51094
  			if len(chi.CipherSuites) != len(expectedCiphersuites) {
  				t.Errorf("only TLS 1.3 suites should be advertised, got=%x", chi.CipherSuites)
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index 57944bc5e64839ac519965eb712e8114d9f9b137..bb06e5c8d72134ace1741fbb8b31b9cc9d035b83 100644
+index 0aaba77684293273a003693d206270bc7f3054dd..f01a007c4dc1047ea32c334b3e4c8a1b3339d0e8 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
-@@ -177,12 +177,22 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
+@@ -188,12 +188,22 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
  	hs.hello.sessionId = hs.clientHello.sessionId
  	hs.hello.compressionMethod = compressionNone
  
@@ -414,10 +414,10 @@ index 57944bc5e64839ac519965eb712e8114d9f9b137..bb06e5c8d72134ace1741fbb8b31b9cc
  	for _, suiteID := range preferenceList {
  		hs.suite = mutualCipherSuiteTLS13(hs.clientHello.cipherSuites, suiteID)
 diff --git a/src/crypto/tls/handshake_test.go b/src/crypto/tls/handshake_test.go
-index c50ebe43f74f464a36c41d8f4e2b1b34a7052a10..3399c3efc919f6ee71a2b0b26495b1c2ffe58e5f 100644
+index dfcac31a2c7d2faff33a872d22d6a87c41fba2a6..e1adc9f5421402bdaec7481175704af0a9b785a0 100644
 --- a/src/crypto/tls/handshake_test.go
 +++ b/src/crypto/tls/handshake_test.go
-@@ -453,6 +453,9 @@ func runMain(m *testing.M) int {
+@@ -455,6 +455,9 @@ func runMain(m *testing.M) int {
  		"-naccept", "1", "-verify_return_error", "-verifyCAfile", clientRootCAPath,
  		"-attime", fmt.Sprint(testTime().Unix())}
  
@@ -429,10 +429,10 @@ index c50ebe43f74f464a36c41d8f4e2b1b34a7052a10..3399c3efc919f6ee71a2b0b26495b1c2
  		if err != nil {
 diff --git a/src/crypto/tls/microsoft_test.go b/src/crypto/tls/microsoft_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a31d5619684298a48b45dc6ee3fa9d72c43f038
+index 0000000000000000000000000000000000000000..05194cba23d80368cccc2c908a20e589ebd5de4c
 --- /dev/null
 +++ b/src/crypto/tls/microsoft_test.go
-@@ -0,0 +1,643 @@
+@@ -0,0 +1,655 @@
 +// Copyright 2025 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -696,7 +696,19 @@ index 0000000000000000000000000000000000000000..1a31d5619684298a48b45dc6ee3fa9d7
 +			},
 +			expectClient:   defaultWithPQ,
 +			expectSelected: X25519,
-+			expectHRR:      boring.Enabled && !bmlkem.Supports768(),
++			expectHRR:      true,
++		},
++		{
++			name: "GODEBUG tlsdemote256ecc=0",
++			preparation: func(t *testing.T) {
++				testenv.SetGODEBUG(t, "tlsdemote256ecc=0")
++			},
++			serverConfig: func(config *Config) {
++				config.CurvePreferences = []CurveID{X25519}
++			},
++			expectClient:   defaultWithPQ,
++			expectSelected: X25519,
++			expectHRR:      defaultWithPQ[0] != X25519MLKEM768,
 +		},
 +		{
 +			name: "ServerCurvePreferencesHRR",
@@ -1095,11 +1107,11 @@ index 38e746d8e8fa092c1d8dc3982c02224ba4ad64b0..cb950b2792f39c2d33816146142d7aba
  	cipherSuitesPreferenceOrderNoAES = cipherSuitesPreferenceOrder
  	defaultCipherSuitesTLS13NoAES = defaultCipherSuitesTLS13
 diff --git a/src/internal/godebugs/table.go b/src/internal/godebugs/table.go
-index 5815755c327836f4c67715ef1392f5bfdac0e94b..c30ec004062cdba91f5c883ce5d28a21c3219237 100644
+index e4d1ee922f516d857310aa8ddbe16a04c16b4539..bc4adafb54aaeef663c6ad924bbf72bcd68d4d36 100644
 --- a/src/internal/godebugs/table.go
 +++ b/src/internal/godebugs/table.go
-@@ -50,6 +50,8 @@ var All = []Info{
- 	{Name: "httpservecontentmaxranges", Package: "net/http", Changed: 26, Old: "1"},
+@@ -51,6 +51,8 @@ var All = []Info{
+ 	{Name: "httptransportcancelrequest", Package: "net/http", Changed: 28, Old: "1"},
  	{Name: "installgoroot", Package: "go/build"},
  	{Name: "jstmpllitinterp", Package: "html/template", Opaque: true}, // bug #66217: remove Opaque
 +	{Name: "ms_tlsprofile", Package: "crypto/tls", Opaque: true},
@@ -1108,7 +1120,7 @@ index 5815755c327836f4c67715ef1392f5bfdac0e94b..c30ec004062cdba91f5c883ce5d28a21
  	{Name: "multipartmaxheaders", Package: "mime/multipart"},
  	{Name: "multipartmaxparts", Package: "mime/multipart"},
 diff --git a/src/net/http/internal/http2/transport_test.go b/src/net/http/internal/http2/transport_test.go
-index 96fb4789b24544fb5c95a368d5493328291f5fd8..92b149b8e538a094a92f57bc95d596f8e6d4f60b 100644
+index cbc15a586b1313dd94ebcca7673259b67e7adbb5..cf578d7260b4b673d8711c9f6e5253f32e8b1041 100644
 --- a/src/net/http/internal/http2/transport_test.go
 +++ b/src/net/http/internal/http2/transport_test.go
 @@ -15,6 +15,7 @@ import (
