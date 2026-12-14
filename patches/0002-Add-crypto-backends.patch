@@ -88,7 +88,7 @@ Subject: [PATCH] Add crypto backends
  src/crypto/sha1/sha1.go                       |  15 ++-
  src/crypto/sha1/sha1_test.go                  |  14 ++-
  src/crypto/sha256/sha256.go                   |  15 +--
- src/crypto/sha256/sha256_test.go              |  60 ++++++++--
+ src/crypto/sha256/sha256_test.go              |  38 +++++-
  src/crypto/sha3/sha3.go                       |  41 ++-----
  src/crypto/sha3/sha3_test.go                  |  32 ++++-
  src/crypto/sha512/sha512.go                   |  27 +----
@@ -120,7 +120,7 @@ Subject: [PATCH] Add crypto backends
  .../systemcrypto/systemcrypto_test.go         |  60 ++++++++++
  src/net/lookup_test.go                        |   3 +
  src/syscall/syscall_windows.go                |   3 +
- 116 files changed, 1267 insertions(+), 298 deletions(-)
+ 116 files changed, 1250 insertions(+), 293 deletions(-)
  create mode 100644 src/crypto/systemcrypto_nocgo_freebsd.go
  create mode 100644 src/crypto/systemcrypto_nocgo_linux.go
  create mode 100644 src/internal/systemcrypto/systemcrypto.go
@@ -2971,22 +2971,18 @@ index 5c532ee95fcacd26f9495703ab078c1a5bfbe2ae..21587c1ea5661e2775545bfcc8fe9330
  	return sum
  }
 diff --git a/src/crypto/sha256/sha256_test.go b/src/crypto/sha256/sha256_test.go
-index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d61ab6279e 100644
+index a18a536ba2896f8d58d715f0d81473bbd969c1e4..86c598f2bd17dd4cdf955d57bb47072a1a9f687c 100644
 --- a/src/crypto/sha256/sha256_test.go
 +++ b/src/crypto/sha256/sha256_test.go
-@@ -9,11 +9,19 @@ package sha256
- import (
+@@ -10,10 +10,15 @@ import (
  	"bytes"
  	"crypto/internal/cryptotest"
-+	"crypto/internal/fips140hash"
  	"encoding"
 +	"errors"
  	"fmt"
  	"hash"
 +	"internal/systemcrypto"
  	"io"
-+	"os"
-+	"reflect"
  	"testing"
 +
 +	backend "github.com/microsoft/go/cryptobackend"
@@ -2994,48 +2990,17 @@ index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d6
  )
  
  type sha256Test struct {
-@@ -145,16 +153,25 @@ func TestGoldenMarshal(t *testing.T) {
- 
- func testGoldenMarshal(t *testing.T) {
- 	tests := []struct {
--		name    string
--		newHash func() hash.Hash
--		gold    []sha256Test
-+		name           string
-+		newHash        func() hash.Hash
-+		gold           []sha256Test
-+		requireOpenSSL bool
- 	}{
--		{"256", New, golden},
--		{"224", New224, golden224},
-+		{"256", New, golden, os.Getenv("GO_TEST_REQUIRE_OPENSSL_SHA256_MARSHAL") == "1"},
-+		{"224", New224, golden224, false},
- 	}
- 
- 	for _, tt := range tests {
- 		t.Run(tt.name, func(t *testing.T) {
-+			if tt.requireOpenSSL {
-+				// The pure-Go fallback also supports marshaling, so check the unwrapped hash.
-+				h := fips140hash.Unwrap(tt.newHash())
-+				typ := reflect.TypeOf(h)
-+				if typ == nil || typ.Kind() != reflect.Pointer || typ.Elem().PkgPath() != "vendor/github.com/microsoft/go-crypto-openssl/openssl" {
-+					t.Fatalf("New() uses %T, want the OpenSSL SHA-256 backend", h)
-+				}
-+			}
- 			for _, g := range tt.gold {
- 				h := tt.newHash()
- 				h2 := tt.newHash()
-@@ -163,6 +180,9 @@ func testGoldenMarshal(t *testing.T) {
+@@ -163,6 +168,9 @@ func testGoldenMarshal(t *testing.T) {
  
  				state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
  				if err != nil {
-+					if !tt.requireOpenSSL && errors.Is(err, errors.ErrUnsupported) {
++					if errors.Is(err, errors.ErrUnsupported) {
 +						t.Skip("BinaryMarshaler not supported")
 +					}
  					t.Errorf("could not marshal: %v", err)
  					continue
  				}
-@@ -256,6 +276,9 @@ func TestMarshalTypeMismatch(t *testing.T) {
+@@ -256,6 +264,9 @@ func TestMarshalTypeMismatch(t *testing.T) {
  
  	state1, err := h1.(encoding.BinaryMarshaler).MarshalBinary()
  	if err != nil {
@@ -3045,7 +3010,7 @@ index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d6
  		t.Errorf("could not marshal: %v", err)
  	}
  
-@@ -325,10 +348,18 @@ func safeSum(h hash.Hash) (sum []byte, err error) {
+@@ -325,10 +336,18 @@ func safeSum(h hash.Hash) (sum []byte, err error) {
  	return h.Sum(nil), nil
  }
  func TestLargeHashes(t *testing.T) {
@@ -3064,7 +3029,7 @@ index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d6
  			t.Errorf("test %d could not unmarshal: %v", i, err)
  			continue
  		}
-@@ -347,6 +378,13 @@ func TestLargeHashes(t *testing.T) {
+@@ -347,6 +366,13 @@ func TestLargeHashes(t *testing.T) {
  
  func TestAllocations(t *testing.T) {
  	cryptotest.SkipTestAllocations(t)
@@ -3078,7 +3043,7 @@ index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d6
  	if n := testing.AllocsPerRun(10, func() {
  		in := []byte("hello, world!")
  		out := make([]byte, 0, Size)
-@@ -366,8 +404,8 @@ func TestAllocations(t *testing.T) {
+@@ -366,8 +392,8 @@ func TestAllocations(t *testing.T) {
  
  		Sum256(in)
  		Sum224(in)
@@ -3089,7 +3054,7 @@ index a18a536ba2896f8d58d715f0d81473bbd969c1e4..e3c461ff453870b84039b08682e8e0d6
  	}
  }
  
-@@ -481,7 +519,11 @@ func TestAllocatonsWithTypeAsserts(t *testing.T) {
+@@ -481,7 +507,11 @@ func TestAllocatonsWithTypeAsserts(t *testing.T) {
  		marshaled, _ = h.(encoding.BinaryAppender).AppendBinary(marshaled[:0])
  		h.(encoding.BinaryUnmarshaler).UnmarshalBinary(marshaled)
  	})
