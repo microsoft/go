@@ -82,7 +82,7 @@ Subject: [PATCH] Add crypto backends
  src/crypto/md5/md5_test.go                    |  18 +-
  src/crypto/mldsa/mldsa_fips140v1.26.go        | 183 ++++++++++-
  src/crypto/mldsa/mldsa_test.go                |  67 +++-
- src/crypto/mlkem/mlkem.go                     | 121 ++++++-
+ src/crypto/mlkem/mlkem.go                     | 144 ++++++++-
  src/crypto/mlkem/mlkem_test.go                |   8 +
  src/crypto/pbkdf2/pbkdf2.go                   |   9 +
  src/crypto/pbkdf2/pbkdf2_test.go              |   6 +-
@@ -139,7 +139,7 @@ Subject: [PATCH] Add crypto backends
  src/os/exec/exec_test.go                      |   9 +
  src/runtime/runtime_boring.go                 |   5 +
  src/syscall/syscall_windows.go                |   3 +
- 135 files changed, 2599 insertions(+), 383 deletions(-)
+ 135 files changed, 2622 insertions(+), 383 deletions(-)
  create mode 100644 src/cmd/go/systemcrypto_test.go
  create mode 100644 src/crypto/dsa/boring.go
  create mode 100644 src/crypto/dsa/notboring.go
@@ -3700,22 +3700,23 @@ index 0a2fc4edf1118312271780d36466feccba80ec6c..9c27ff51b27a4fd02ef27f79466724dc
  			t.Fatalf("NewPublicKey: %v", err)
  		}
 diff --git a/src/crypto/mlkem/mlkem.go b/src/crypto/mlkem/mlkem.go
-index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d0009eb5f61 100644
+index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..dbcb58e7c97fef2613280deb7cd1a26bb01d86c4 100644
 --- a/src/crypto/mlkem/mlkem.go
 +++ b/src/crypto/mlkem/mlkem.go
-@@ -14,6 +14,11 @@ package mlkem
+@@ -14,6 +14,12 @@ package mlkem
  import (
  	"crypto"
  	"crypto/internal/fips140/mlkem"
 +	"crypto/internal/rand"
 +	cryptorand "crypto/rand"
++	"errors"
 +
 +	boring "github.com/microsoft/go/cryptobackend"
 +	bmlkem "github.com/microsoft/go/cryptobackend/mlkem"
  )
  
  const (
-@@ -36,38 +41,66 @@ const (
+@@ -36,38 +42,82 @@ const (
  	EncapsulationKeySize1024 = 1568
  )
  
@@ -3734,6 +3735,22 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
 +
 +func supportsBoringMLKEM1024() bool {
 +	return boring.Enabled && rand.IsDefaultReader(cryptorand.Reader) && bmlkem.Supports1024()
++}
++
++// The native importers only check length. Reject non-canonical 12-bit
++// coefficients before accepting a key, as required by FIPS 203, Section 7.2.
++func checkEncapsulationKey(encoding []byte, size int) error {
++	if len(encoding) != size {
++		return errors.New("mlkem: invalid encapsulation key length")
++	}
++	for i := 0; i < len(encoding)-32; i += 3 {
++		x := uint16(encoding[i]) | uint16(encoding[i+1]&0x0f)<<8
++		y := uint16(encoding[i+1]>>4) | uint16(encoding[i+2])<<4
++		if x >= 3329 || y >= 3329 {
++			return errors.New("mlkem: invalid polynomial encoding")
++		}
++	}
++	return nil
  }
  
  // GenerateKey768 generates a new decapsulation key, drawing random bytes from
@@ -3786,7 +3803,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  	return dk.key.Bytes()
  }
  
-@@ -79,13 +112,19 @@ func (dk *DecapsulationKey768) Bytes() []byte {
+@@ -79,13 +129,19 @@ func (dk *DecapsulationKey768) Bytes() []byte {
  //
  // The shared key must be kept secret.
  func (dk *DecapsulationKey768) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
@@ -3807,7 +3824,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  }
  
  // Encapsulator returns the encapsulation key, like
-@@ -101,22 +140,34 @@ var _ crypto.Decapsulator = (*DecapsulationKey768)(nil)
+@@ -101,22 +157,37 @@ var _ crypto.Decapsulator = (*DecapsulationKey768)(nil)
  // An EncapsulationKey768 is the public key used to produce ciphertexts to be
  // decapsulated by the corresponding DecapsulationKey768.
  type EncapsulationKey768 struct {
@@ -3820,6 +3837,9 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  // the encapsulation key is not valid, NewEncapsulationKey768 returns an error.
  func NewEncapsulationKey768(encapsulationKey []byte) (*EncapsulationKey768, error) {
 +	if supportsBoringMLKEM768() {
++		if err := checkEncapsulationKey(encapsulationKey, EncapsulationKeySize768); err != nil {
++			return nil, err
++		}
 +		key, err := bmlkem.NewEncapsulationKey768(encapsulationKey)
 +		if err != nil {
 +			return nil, err
@@ -3844,7 +3864,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  	return ek.key.Bytes()
  }
  
-@@ -128,41 +179,64 @@ func (ek *EncapsulationKey768) Bytes() []byte {
+@@ -128,41 +199,64 @@ func (ek *EncapsulationKey768) Bytes() []byte {
  // For testing, derandomized encapsulation is provided by the
  // [crypto/mlkem/mlkemtest] package.
  func (ek *EncapsulationKey768) Encapsulate() (sharedKey, ciphertext []byte) {
@@ -3912,7 +3932,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  	return dk.key.Bytes()
  }
  
-@@ -174,13 +248,19 @@ func (dk *DecapsulationKey1024) Bytes() []byte {
+@@ -174,13 +268,19 @@ func (dk *DecapsulationKey1024) Bytes() []byte {
  //
  // The shared key must be kept secret.
  func (dk *DecapsulationKey1024) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
@@ -3933,7 +3953,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  }
  
  // Encapsulator returns the encapsulation key, like
-@@ -196,22 +276,34 @@ var _ crypto.Decapsulator = (*DecapsulationKey1024)(nil)
+@@ -196,22 +296,37 @@ var _ crypto.Decapsulator = (*DecapsulationKey1024)(nil)
  // An EncapsulationKey1024 is the public key used to produce ciphertexts to be
  // decapsulated by the corresponding DecapsulationKey1024.
  type EncapsulationKey1024 struct {
@@ -3946,6 +3966,9 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  // the encapsulation key is not valid, NewEncapsulationKey1024 returns an error.
  func NewEncapsulationKey1024(encapsulationKey []byte) (*EncapsulationKey1024, error) {
 +	if supportsBoringMLKEM1024() {
++		if err := checkEncapsulationKey(encapsulationKey, EncapsulationKeySize1024); err != nil {
++			return nil, err
++		}
 +		key, err := bmlkem.NewEncapsulationKey1024(encapsulationKey)
 +		if err != nil {
 +			return nil, err
@@ -3970,7 +3993,7 @@ index f0fd6a4993a8e63aec2e21aacabb7cfa7d579a2d..7b5b3ba7bbac09b87794ac6693039d00
  	return ek.key.Bytes()
  }
  
-@@ -223,5 +315,8 @@ func (ek *EncapsulationKey1024) Bytes() []byte {
+@@ -223,5 +338,8 @@ func (ek *EncapsulationKey1024) Bytes() []byte {
  // For testing, derandomized encapsulation is provided by the
  // [crypto/mlkem/mlkemtest] package.
  func (ek *EncapsulationKey1024) Encapsulate() (sharedKey, ciphertext []byte) {
@@ -5935,7 +5958,7 @@ index 027bc22c33c921fa6da6335f1d23013912315a85..eba08da985f8328536f0ceaf4bec2b0d
  package fipsonly
  
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 74389458f5b2147db0d4bbf1b0d969f180dac9a0..1c09278330beda46e6d7dacc6b98839cdb9bd9c2 100644
+index ad00a18f3ac12d67addc8d78bdb8eee48dea44de..8a76de5a6a7506f13e7406162f64f59ef4c7cc59 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
 @@ -11,7 +11,6 @@ import (
@@ -5955,7 +5978,7 @@ index 74389458f5b2147db0d4bbf1b0d969f180dac9a0..1c09278330beda46e6d7dacc6b98839c
  )
  
  type clientHandshakeState struct {
-@@ -531,7 +532,20 @@ func (c *Conn) pickTLSVersion(serverHello *serverHelloMsg) error {
+@@ -567,7 +568,20 @@ func (c *Conn) pickTLSVersion(serverHello *serverHelloMsg) error {
  
  // Does the handshake, either a full one or resumes old session. Requires hs.c,
  // hs.hello, hs.serverHello, and, optionally, hs.session to be set.
@@ -5978,7 +6001,7 @@ index 74389458f5b2147db0d4bbf1b0d969f180dac9a0..1c09278330beda46e6d7dacc6b98839c
  
  	// If we did not load a session (hs.session == nil), but we did set a
 diff --git a/src/crypto/tls/handshake_client_tls13.go b/src/crypto/tls/handshake_client_tls13.go
-index f55150697d96f6f6e766c03527ed09ad910cc4af..b4a89941749d993b5c2238bdebcf8a7a870a4e46 100644
+index c2ce6de54fc90f28247526749bd2038c7627aae2..6320b5cdecbdeb64f1834cca69dfaabc19e79e36 100644
 --- a/src/crypto/tls/handshake_client_tls13.go
 +++ b/src/crypto/tls/handshake_client_tls13.go
 @@ -10,13 +10,14 @@ import (
@@ -5998,7 +6021,7 @@ index f55150697d96f6f6e766c03527ed09ad910cc4af..b4a89941749d993b5c2238bdebcf8a7a
  
  type clientHandshakeStateTLS13 struct {
 diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
-index a05d6c896bf02ffdffe7cd199744b989d85aecf4..7e87572488da786e29843bcc30a24319ef08890e 100644
+index c21edbe07aed70f56a676cb0e2aedc4bed974943..fbc9f701f32ffce47b64bb76ec85d9c06f7d3064 100644
 --- a/src/crypto/tls/handshake_server.go
 +++ b/src/crypto/tls/handshake_server.go
 @@ -64,7 +64,20 @@ func (c *Conn) serverHandshake(ctx context.Context) error {
@@ -6024,7 +6047,7 @@ index a05d6c896bf02ffdffe7cd199744b989d85aecf4..7e87572488da786e29843bcc30a24319
  
  	if err := hs.processClientHello(); err != nil {
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index 2c96e2435ae156b0dcc470ce9980a3ca3bcf0eb6..7fcab7bf82f6181465c136b8c1812c1a59790c04 100644
+index 1aee3b97bf0be2443e7769a67b5bd6c367e1ed64..d29f8fa2b322a97889550fbab646b9b28d40645c 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
 @@ -11,7 +11,6 @@ import (
@@ -6044,7 +6067,7 @@ index 2c96e2435ae156b0dcc470ce9980a3ca3bcf0eb6..7fcab7bf82f6181465c136b8c1812c1a
  )
  
  // maxClientPSKIdentities is the number of client PSK identities the server will
-@@ -453,9 +454,6 @@ func cloneHash(in hash.Hash, h crypto.Hash) hash.Hash {
+@@ -457,9 +458,6 @@ func cloneHash(in hash.Hash, h crypto.Hash) hash.Hash {
  		UnmarshalBinary(data []byte) error
  	}
  	marshaler, ok := in.(binaryMarshaler)
@@ -6055,7 +6078,7 @@ index 2c96e2435ae156b0dcc470ce9980a3ca3bcf0eb6..7fcab7bf82f6181465c136b8c1812c1a
  	if err != nil {
  		return nil
 diff --git a/src/crypto/tls/handshake_test.go b/src/crypto/tls/handshake_test.go
-index 3205dd97d68f40406444fca2f3bcc397dcf57ec9..d9424c374eab88a7b581a44e88688f7abc7063ff 100644
+index 20510206f2eb0e860384c4e779ca983a251085e6..76b6d2a01d8b533a98bbd12209773594f032915f 100644
 --- a/src/crypto/tls/handshake_test.go
 +++ b/src/crypto/tls/handshake_test.go
 @@ -8,7 +8,6 @@ import (
@@ -6245,10 +6268,10 @@ index 0000000000000000000000000000000000000000..ffb835ce34a2f7aec202f2029942fa3e
 +	}
 +}
 diff --git a/src/go/build/deps_test.go b/src/go/build/deps_test.go
-index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f5d3e09c4 100644
+index 23132b9cec59ceddb5a6a32300da0003a4442103..422501fd1caeb111e23a231fe5fd223e5232d41b 100644
 --- a/src/go/build/deps_test.go
 +++ b/src/go/build/deps_test.go
-@@ -372,8 +372,10 @@ var depsRules = `
+@@ -375,8 +375,10 @@ var depsRules = `
  	math/big, go/token
  	< go/constant;
  
@@ -6260,7 +6283,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  
  	# The vast majority of standard library packages should not be resorting to regexp.
  	# go/types is a good chokepoint. It shouldn't use regexp, nor should anything
-@@ -537,7 +539,7 @@ var depsRules = `
+@@ -540,7 +542,7 @@ var depsRules = `
  	< crypto/internal/fips140/edwards25519
  	< crypto/internal/fips140/ed25519
  	< crypto/internal/fips140/rsa
@@ -6269,7 +6292,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  
  	crypto !< FIPS;
  
-@@ -557,7 +559,20 @@ var depsRules = `
+@@ -560,7 +562,20 @@ var depsRules = `
  	< github.com/microsoft/go-crypto-winnative/internal/sysdll
  	< github.com/microsoft/go-crypto-winnative/internal/bcrypt;
  
@@ -6291,7 +6314,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  	< crypto/internal/fips140only
  	< crypto
  	< crypto/subtle
-@@ -577,6 +592,50 @@ var depsRules = `
+@@ -580,6 +595,50 @@ var depsRules = `
  	github.com/microsoft/go-crypto-winnative/internal/bcrypt
  	< github.com/microsoft/go-crypto-winnative/cng;
  
@@ -6342,7 +6365,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  	FIPS, internal/godebug, embed,
  	crypto/internal/boring/sig,
  	crypto/internal/boring/syso,
-@@ -584,7 +643,9 @@ var depsRules = `
+@@ -587,7 +646,9 @@ var depsRules = `
  	crypto/internal/fips140only,
  	crypto,
  	crypto/subtle,
@@ -6353,7 +6376,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  	< crypto/sha3
  	< crypto/internal/fips140hash
  	< crypto/internal/boring
-@@ -601,13 +662,15 @@ var depsRules = `
+@@ -604,13 +665,15 @@ var depsRules = `
  	  crypto/hkdf,
  	  crypto/pbkdf2,
  	  crypto/ecdh,
@@ -6370,7 +6393,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  	CGO, fmt, net !< CRYPTO;
  
  	# CRYPTO-MATH is crypto that exposes math/big APIs - no cgo, net; fmt now ok.
-@@ -616,15 +679,28 @@ var depsRules = `
+@@ -619,15 +682,28 @@ var depsRules = `
  	math/big, github.com/microsoft/go-crypto-darwin/xcrypto < github.com/microsoft/go-crypto-darwin/bbig;
  	math/big, github.com/microsoft/go-crypto-winnative/cng < github.com/microsoft/go-crypto-winnative/cng/bbig;
  
@@ -6403,7 +6426,7 @@ index 67627cdb93ff22f5490b9c0cd0e4726e70bcdef1..37e732b2f4068f58d0f30dd7b1765d1f
  	< crypto/ecdsa
  	< CRYPTO-MATH;
  
-@@ -658,7 +734,8 @@ var depsRules = `
+@@ -661,7 +737,8 @@ var depsRules = `
  	< crypto/hpke;
  
  	CRYPTO-MATH, NET, container/list, encoding/hex, encoding/pem, crypto/hpke,
@@ -6723,10 +6746,10 @@ index 0000000000000000000000000000000000000000..5e95772e82cf6eaab9cfc587ddf41032
 +	}
 +}
 diff --git a/src/net/lookup_test.go b/src/net/lookup_test.go
-index afa7e4c14aaf1feaa4b8c92deae2fc4f2980e072..0583582295c7511b89f6d317513ddef8e7108d2f 100644
+index 53e78315540485801cc58151dc4b612ed039abcb..b16ac64af3774184ebd6234959a44cccb8a858b9 100644
 --- a/src/net/lookup_test.go
 +++ b/src/net/lookup_test.go
-@@ -1500,6 +1500,9 @@ func TestLookupPortIPNetworkString(t *testing.T) {
+@@ -1538,6 +1538,9 @@ func TestLookupPortIPNetworkString(t *testing.T) {
  }
  
  func TestLookupNoSuchHost(t *testing.T) {
