@@ -54,7 +54,7 @@ Subject: [PATCH] Use crypto backends
  src/crypto/internal/rand/rand.go              |   2 +-
  src/crypto/md5/md5.go                         |  10 +
  src/crypto/md5/md5_test.go                    |  18 +-
- src/crypto/mlkem/mlkem.go                     | 119 +++++++++--
+ src/crypto/mlkem/mlkem.go                     | 142 +++++++++++--
  src/crypto/mlkem/mlkem_test.go                |   8 +
  src/crypto/pbkdf2/pbkdf2.go                   |   7 +
  src/crypto/pbkdf2/pbkdf2_test.go              |   6 +-
@@ -101,7 +101,7 @@ Subject: [PATCH] Use crypto backends
  src/hash/notboring_test.go                    |   9 +
  src/net/lookup_test.go                        |   3 +
  src/os/exec/exec_test.go                      |   9 +
- 97 files changed, 1577 insertions(+), 194 deletions(-)
+ 97 files changed, 1600 insertions(+), 194 deletions(-)
  create mode 100644 src/crypto/dsa/boring.go
  create mode 100644 src/crypto/dsa/notboring.go
  create mode 100644 src/crypto/ecdsa/badlinkname.go
@@ -1949,10 +1949,10 @@ index 403ff2881f4b685b966f7660dc5ccfc9fb4580e4..5417556a86700efdc3bfcf214dd903c9
  
  func maybeCloner(h hash.Hash) any {
 diff --git a/src/crypto/mlkem/mlkem.go b/src/crypto/mlkem/mlkem.go
-index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08a23a040d 100644
+index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..7b2662bf9420918ffa2b90cfcce617fe8975f77b 100644
 --- a/src/crypto/mlkem/mlkem.go
 +++ b/src/crypto/mlkem/mlkem.go
-@@ -13,7 +13,10 @@ package mlkem
+@@ -13,7 +13,11 @@ package mlkem
  
  import (
  	"crypto"
@@ -1960,10 +1960,11 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  	"crypto/internal/fips140/mlkem"
 +	"crypto/internal/rand"
 +	cryptorand "crypto/rand"
++	"errors"
  )
  
  const (
-@@ -36,38 +39,66 @@ const (
+@@ -36,38 +40,82 @@ const (
  	EncapsulationKeySize1024 = 1568
  )
  
@@ -1982,6 +1983,22 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
 +
 +func supportsBoringMLKEM1024() bool {
 +	return boring.Enabled && rand.IsDefaultReader(cryptorand.Reader) && boring.SupportsMLKEM1024()
++}
++
++// The native importers only check length. Reject non-canonical 12-bit
++// coefficients before accepting a key, as required by FIPS 203, Section 7.2.
++func checkEncapsulationKey(encoding []byte, size int) error {
++	if len(encoding) != size {
++		return errors.New("mlkem: invalid encapsulation key length")
++	}
++	for i := 0; i < len(encoding)-32; i += 3 {
++		x := uint16(encoding[i]) | uint16(encoding[i+1]&0x0f)<<8
++		y := uint16(encoding[i+1]>>4) | uint16(encoding[i+2])<<4
++		if x >= 3329 || y >= 3329 {
++			return errors.New("mlkem: invalid polynomial encoding")
++		}
++	}
++	return nil
  }
  
  // GenerateKey768 generates a new decapsulation key, drawing random bytes from
@@ -2034,7 +2051,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  	return dk.key.Bytes()
  }
  
-@@ -76,13 +107,19 @@ func (dk *DecapsulationKey768) Bytes() []byte {
+@@ -76,13 +124,19 @@ func (dk *DecapsulationKey768) Bytes() []byte {
  //
  // The shared key must be kept secret.
  func (dk *DecapsulationKey768) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
@@ -2055,7 +2072,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  }
  
  // Encapsulator returns the encapsulation key, like
-@@ -98,22 +135,34 @@ var _ crypto.Decapsulator = (*DecapsulationKey768)(nil)
+@@ -98,22 +152,37 @@ var _ crypto.Decapsulator = (*DecapsulationKey768)(nil)
  // An EncapsulationKey768 is the public key used to produce ciphertexts to be
  // decapsulated by the corresponding DecapsulationKey768.
  type EncapsulationKey768 struct {
@@ -2068,6 +2085,9 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  // the encapsulation key is not valid, NewEncapsulationKey768 returns an error.
  func NewEncapsulationKey768(encapsulationKey []byte) (*EncapsulationKey768, error) {
 +	if supportsBoringMLKEM768() {
++		if err := checkEncapsulationKey(encapsulationKey, EncapsulationKeySize768); err != nil {
++			return nil, err
++		}
 +		key, err := boring.NewEncapsulationKeyMLKEM768(encapsulationKey)
 +		if err != nil {
 +			return nil, err
@@ -2092,7 +2112,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  	return ek.key.Bytes()
  }
  
-@@ -125,41 +174,64 @@ func (ek *EncapsulationKey768) Bytes() []byte {
+@@ -125,41 +194,64 @@ func (ek *EncapsulationKey768) Bytes() []byte {
  // For testing, derandomized encapsulation is provided by the
  // [crypto/mlkem/mlkemtest] package.
  func (ek *EncapsulationKey768) Encapsulate() (sharedKey, ciphertext []byte) {
@@ -2160,7 +2180,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  	return dk.key.Bytes()
  }
  
-@@ -168,13 +240,19 @@ func (dk *DecapsulationKey1024) Bytes() []byte {
+@@ -168,13 +260,19 @@ func (dk *DecapsulationKey1024) Bytes() []byte {
  //
  // The shared key must be kept secret.
  func (dk *DecapsulationKey1024) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
@@ -2181,7 +2201,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  }
  
  // Encapsulator returns the encapsulation key, like
-@@ -190,22 +268,34 @@ var _ crypto.Decapsulator = (*DecapsulationKey1024)(nil)
+@@ -190,22 +288,37 @@ var _ crypto.Decapsulator = (*DecapsulationKey1024)(nil)
  // An EncapsulationKey1024 is the public key used to produce ciphertexts to be
  // decapsulated by the corresponding DecapsulationKey1024.
  type EncapsulationKey1024 struct {
@@ -2194,6 +2214,9 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  // the encapsulation key is not valid, NewEncapsulationKey1024 returns an error.
  func NewEncapsulationKey1024(encapsulationKey []byte) (*EncapsulationKey1024, error) {
 +	if supportsBoringMLKEM1024() {
++		if err := checkEncapsulationKey(encapsulationKey, EncapsulationKeySize1024); err != nil {
++			return nil, err
++		}
 +		key, err := boring.NewEncapsulationKeyMLKEM1024(encapsulationKey)
 +		if err != nil {
 +			return nil, err
@@ -2218,7 +2241,7 @@ index b652e3bae9dd717afdcfe5894148d6e9c79a3f6c..266cca6d02b5c1e668c612289ae10d08
  	return ek.key.Bytes()
  }
  
-@@ -217,5 +307,8 @@ func (ek *EncapsulationKey1024) Bytes() []byte {
+@@ -217,5 +330,8 @@ func (ek *EncapsulationKey1024) Bytes() []byte {
  // For testing, derandomized encapsulation is provided by the
  // [crypto/mlkem/mlkemtest] package.
  func (ek *EncapsulationKey1024) Encapsulate() (sharedKey, ciphertext []byte) {
