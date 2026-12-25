@@ -80,8 +80,8 @@ Subject: [PATCH] Add crypto backends
  src/crypto/internal/rand/rand.go              |   8 +-
  src/crypto/md5/md5.go                         |  12 +
  src/crypto/md5/md5_test.go                    |  18 +-
- src/crypto/mldsa/mldsa_fips140v1.26.go        | 183 ++++++++++-
- src/crypto/mldsa/mldsa_test.go                |  67 +++-
+ src/crypto/mldsa/mldsa_fips140v1.26.go        | 187 ++++++++++-
+ src/crypto/mldsa/mldsa_test.go                |  71 ++++-
  src/crypto/mlkem/mlkem.go                     | 144 ++++++++-
  src/crypto/mlkem/mlkem_test.go                |   8 +
  src/crypto/pbkdf2/pbkdf2.go                   |   9 +
@@ -139,7 +139,7 @@ Subject: [PATCH] Add crypto backends
  src/os/exec/exec_test.go                      |   9 +
  src/runtime/runtime_boring.go                 |   5 +
  src/syscall/syscall_windows.go                |   3 +
- 135 files changed, 2622 insertions(+), 383 deletions(-)
+ 135 files changed, 2629 insertions(+), 384 deletions(-)
  create mode 100644 src/cmd/go/systemcrypto_test.go
  create mode 100644 src/crypto/dsa/boring.go
  create mode 100644 src/crypto/dsa/notboring.go
@@ -3272,7 +3272,7 @@ index 403ff2881f4b685b966f7660dc5ccfc9fb4580e4..9cf1efbbeed819afe3143819bee7110f
  
  func maybeCloner(h hash.Hash) any {
 diff --git a/src/crypto/mldsa/mldsa_fips140v1.26.go b/src/crypto/mldsa/mldsa_fips140v1.26.go
-index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc92ee6074c 100644
+index d3ee1f0daec0960c4a758367698e611380e0b96c..51f012c87fbc5bdfc638abff7b5f6de9b1fd3485 100644
 --- a/src/crypto/mldsa/mldsa_fips140v1.26.go
 +++ b/src/crypto/mldsa/mldsa_fips140v1.26.go
 @@ -9,8 +9,13 @@ package mldsa
@@ -3367,7 +3367,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	var err error
  	var k *mldsa.PrivateKey
  	switch params {
-@@ -75,11 +138,23 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
+@@ -75,22 +138,76 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
  	if !ok || other == nil {
  		return false
  	}
@@ -3391,12 +3391,16 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	// Making a copy severs the pointer relationship between the private and
  	// public keys, so that keeping the public key around doesn't keep the
  	// private key alive. This costs a copy and an allocation.
-@@ -88,9 +163,49 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
+ 	return &PublicKey{p: *sk.k.PublicKey()}
+ }
  
- // Bytes returns the private key seed.
+-// Bytes returns the private key seed.
++// Bytes returns a copy of the private key seed.
  func (sk *PrivateKey) Bytes() []byte {
 +	if sk.boring != nil {
-+		return sk.boring.Bytes()
++		var seed [PrivateKeySize]byte
++		copy(seed[:], sk.boring.Bytes())
++		return seed[:]
 +	}
  	return sk.k.Bytes()
  }
@@ -3441,7 +3445,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  var errInvalidSignerOpts = errors.New("mldsa: invalid SignerOpts")
  
  // Sign returns a signature of the given message using this private key.
-@@ -103,7 +218,7 @@ var errInvalidSignerOpts = errors.New("mldsa: invalid SignerOpts")
+@@ -103,7 +220,7 @@ var errInvalidSignerOpts = errors.New("mldsa: invalid SignerOpts")
  //
  // [pre-hashed μ message representative]: https://www.rfc-editor.org/rfc/rfc9881.html#externalmu
  func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) (signature []byte, err error) {
@@ -3450,7 +3454,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  		return nil, errors.New("mldsa: zero private key")
  	}
  	if opts == nil {
-@@ -115,9 +230,21 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts)
+@@ -115,9 +232,21 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts)
  		if opts, ok := opts.(*Options); ok && opts != nil {
  			context = opts.Context
  		}
@@ -3473,7 +3477,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	default:
  		return nil, errInvalidSignerOpts
  	}
-@@ -126,21 +253,27 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts)
+@@ -126,21 +255,27 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts)
  // SignDeterministic works like [PrivateKey.Sign], but the signature is
  // deterministic.
  func (sk *PrivateKey) SignDeterministic(message []byte, opts crypto.SignerOpts) (signature []byte, err error) {
@@ -3504,7 +3508,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	default:
  		return nil, errInvalidSignerOpts
  	}
-@@ -152,6 +285,12 @@ func (sk *PrivateKey) SignDeterministic(message []byte, opts crypto.SignerOpts)
+@@ -152,6 +287,12 @@ func (sk *PrivateKey) SignDeterministic(message []byte, opts crypto.SignerOpts)
  // A PublicKey is safe for concurrent use.
  type PublicKey struct {
  	p mldsa.PublicKey
@@ -3517,7 +3521,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  }
  
  // NewPublicKey creates a new ML-DSA public key from the given encoding.
-@@ -160,6 +299,14 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+@@ -160,6 +301,14 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
  }
  
  func newPublicKey(pub *PublicKey, params Parameters, encoding []byte) (*PublicKey, error) {
@@ -3532,7 +3536,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	var err error
  	var pk *mldsa.PublicKey
  	switch params {
-@@ -181,6 +328,9 @@ func newPublicKey(pub *PublicKey, params Parameters, encoding []byte) (*PublicKe
+@@ -181,6 +330,9 @@ func newPublicKey(pub *PublicKey, params Parameters, encoding []byte) (*PublicKe
  
  // Bytes returns the public key encoding.
  func (pk *PublicKey) Bytes() []byte {
@@ -3542,7 +3546,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	return pk.p.Bytes()
  }
  
-@@ -193,11 +343,29 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
+@@ -193,11 +345,29 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
  	if !ok || other == nil {
  		return false
  	}
@@ -3572,7 +3576,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	switch pk.p.Parameters() {
  	case "ML-DSA-44":
  		return MLDSA44()
-@@ -216,11 +384,14 @@ func Verify(pk *PublicKey, message []byte, signature []byte, opts *Options) erro
+@@ -216,11 +386,14 @@ func Verify(pk *PublicKey, message []byte, signature []byte, opts *Options) erro
  	if pk == nil {
  		return errors.New("mldsa: nil public key")
  	}
@@ -3589,7 +3593,7 @@ index d3ee1f0daec0960c4a758367698e611380e0b96c..11a6c93676e9bd9aa04448f016ea5dc9
  	return mldsa.Verify(&pk.p, message, signature, opts.Context)
  }
 diff --git a/src/crypto/mldsa/mldsa_test.go b/src/crypto/mldsa/mldsa_test.go
-index 0a2fc4edf1118312271780d36466feccba80ec6c..9c27ff51b27a4fd02ef27f79466724dcd28d8d3a 100644
+index 0a2fc4edf1118312271780d36466feccba80ec6c..a60aa609ed56d805ed7cf0deb6531b40a7a52c66 100644
 --- a/src/crypto/mldsa/mldsa_test.go
 +++ b/src/crypto/mldsa/mldsa_test.go
 @@ -18,6 +18,9 @@ import (
@@ -3611,10 +3615,16 @@ index 0a2fc4edf1118312271780d36466feccba80ec6c..9c27ff51b27a4fd02ef27f79466724dc
  			t.Fatalf("public key mismatch")
  		}
  		if err := Verify(dk.PublicKey(), msg, sig, nil); err != nil {
-@@ -154,6 +157,41 @@ func testGenerateKey(t *testing.T, params Parameters) {
+@@ -152,6 +155,45 @@ func testGenerateKey(t *testing.T, params Parameters) {
+ 	if !k1.Equal(k1x) {
+ 		t.Errorf("generated key and re-parsed key are not equal")
  	}
- }
- 
++	k1.Bytes()[0] ^= 1
++	if !bytes.Equal(k1.Bytes(), k1x.Bytes()) {
++		t.Error("modifying the result of PrivateKey.Bytes changed the private key")
++	}
++}
++
 +// TestEqualDistinguishesParameters checks that two keys derived from the same
 +// seed but with different parameter sets are not reported as equal. The private
 +// key seed is the same length for all parameter sets, so a seed-only comparison
@@ -3648,12 +3658,10 @@ index 0a2fc4edf1118312271780d36466feccba80ec6c..9c27ff51b27a4fd02ef27f79466724dc
 +			}
 +		}
 +	}
-+}
-+
+ }
+ 
  func TestAllocations(t *testing.T) {
- 	// We allocate
- 	//
-@@ -178,13 +216,34 @@ func TestAllocations(t *testing.T) {
+@@ -178,13 +220,34 @@ func TestAllocations(t *testing.T) {
  		expected += 3
  	}
  	cryptotest.SkipTestAllocations(t)
@@ -3690,7 +3698,7 @@ index 0a2fc4edf1118312271780d36466feccba80ec6c..9c27ff51b27a4fd02ef27f79466724dc
  		if err != nil {
  			t.Fatalf("NewPrivateKey: %v", err)
  		}
-@@ -192,7 +251,7 @@ func TestAllocations(t *testing.T) {
+@@ -192,7 +255,7 @@ func TestAllocations(t *testing.T) {
  			t.Fatalf("keys not equal")
  		}
  		pkBytes := k.PublicKey().Bytes()
