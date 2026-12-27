@@ -7,6 +7,7 @@
 package ecdsa
 
 import (
+	"crypto/fips140"
 	fallback "crypto/internal/fips140/ecdsa"
 	"crypto/internal/fips140/nistec"
 	"crypto/internal/rand"
@@ -81,8 +82,10 @@ func NewPrivateKey[P Point[P]](c *Curve[P], D, Q []byte) (*PrivateKey, error) {
 	return wrapPrivateKey(curveName(c), key), nil
 }
 
+var errFIPSFallback = errors.New("crypto/ecdsa: fallback to Go is not allowed in FIPS 140-only mode")
+
 // GenerateKey selects native generation when the curve and random source are
-// supported, and otherwise uses the Go implementation.
+// supported, and otherwise falls back to Go unless FIPS 140-only mode forbids it.
 func GenerateKey[P Point[P]](c *Curve[P], random io.Reader) (*PrivateKey, error) {
 	name := curveName(c)
 	if backend.Enabled && isDefaultReader(random) && supportsCurve(name) {
@@ -100,6 +103,9 @@ func GenerateKey[P Point[P]](c *Curve[P], random io.Reader) (*PrivateKey, error)
 		X.FillBytes(Q[1 : 1+size])
 		Y.FillBytes(Q[1+size:])
 		return &PrivateKey{pub: PublicKey{curve: name, q: Q}, d: D.FillBytes(make([]byte, size))}, nil
+	}
+	if backend.Enabled && fips140.Enforced() {
+		return nil, errFIPSFallback
 	}
 	key, err := fallback.GenerateKey(c, random)
 	if err != nil {
@@ -127,6 +133,9 @@ func Sign[P Point[P], H hash.Hash](c *Curve[P], h func() H, priv *PrivateKey, ra
 			return nil, err
 		}
 		return sign(key, digest)
+	}
+	if backend.Enabled && fips140.Enforced() {
+		return nil, errFIPSFallback
 	}
 	key, err := privateGoKey(c, priv)
 	if err != nil {
@@ -160,6 +169,9 @@ func Verify[P Point[P]](c *Curve[P], pub *PublicKey, digest []byte, sig *Signatu
 			return err
 		}
 		return verify(key, digest, sig)
+	}
+	if backend.Enabled && fips140.Enforced() {
+		return errFIPSFallback
 	}
 	key, err := pub.fips.get(func() (*fipsPublicKey, error) {
 		return fallback.NewPublicKey(c, pub.q)
