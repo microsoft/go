@@ -29,7 +29,7 @@ Subject: [PATCH] Use crypto backends
  src/crypto/ecdh/x25519.go                     |  49 +++++
  src/crypto/ecdsa/badlinkname.go               |  19 ++
  src/crypto/ecdsa/boring.go                    |   6 +-
- src/crypto/ecdsa/ecdsa.go                     |  10 +-
+ src/crypto/ecdsa/ecdsa.go                     |  13 +-
  src/crypto/ecdsa/notboring.go                 |   4 +-
  src/crypto/ed25519/boring.go                  |  71 +++++++
  src/crypto/ed25519/ed25519.go                 |  70 +++++++
@@ -67,7 +67,7 @@ Subject: [PATCH] Use crypto backends
  src/crypto/rsa/darwin.go                      |  71 +++++++
  src/crypto/rsa/fips.go                        |  23 ++-
  src/crypto/rsa/notboring.go                   |   4 +-
- src/crypto/rsa/pkcs1v15.go                    |  10 +-
+ src/crypto/rsa/pkcs1v15.go                    |  11 +-
  src/crypto/rsa/pkcs1v15_test.go               |   5 +
  src/crypto/rsa/pss_test.go                    |  13 +-
  src/crypto/rsa/rsa.go                         |  16 +-
@@ -101,7 +101,7 @@ Subject: [PATCH] Use crypto backends
  src/hash/notboring_test.go                    |   9 +
  src/net/lookup_test.go                        |   3 +
  src/os/exec/exec_test.go                      |   9 +
- 97 files changed, 1600 insertions(+), 194 deletions(-)
+ 97 files changed, 1600 insertions(+), 198 deletions(-)
  create mode 100644 src/crypto/dsa/boring.go
  create mode 100644 src/crypto/dsa/notboring.go
  create mode 100644 src/crypto/ecdsa/badlinkname.go
@@ -1060,7 +1060,7 @@ index 275c60b4de49eb31091cd652829d3ddf56b602fa..ff8bddf28c45452fd56fffdc2e4c0921
  	"math/big"
  )
 diff --git a/src/crypto/ecdsa/ecdsa.go b/src/crypto/ecdsa/ecdsa.go
-index b336f32eb69ef57cd5797535c01b93357dfff6f9..1eb2604505e2294fdebd40c0bd40f7c1506cd5ae 100644
+index b336f32eb69ef57cd5797535c01b93357dfff6f9..fe8eee079b7049a632e2dbdee7f42a7a902da564 100644
 --- a/src/crypto/ecdsa/ecdsa.go
 +++ b/src/crypto/ecdsa/ecdsa.go
 @@ -20,8 +20,8 @@ import (
@@ -1074,7 +1074,7 @@ index b336f32eb69ef57cd5797535c01b93357dfff6f9..1eb2604505e2294fdebd40c0bd40f7c1
  	"crypto/internal/fips140/ecdsa"
  	"crypto/internal/fips140/nistec"
  	"crypto/internal/fips140cache"
-@@ -334,7 +334,7 @@ func (priv *PrivateKey) Sign(random io.Reader, digest []byte, opts crypto.Signer
+@@ -334,14 +334,13 @@ func (priv *PrivateKey) Sign(random io.Reader, digest []byte, opts crypto.Signer
  // ignored unless GODEBUG=cryptocustomrand=1 is set. This setting will be removed
  // in a future Go release. Instead, use [testing/cryptotest.SetGlobalRandom].
  func GenerateKey(c elliptic.Curve, r io.Reader) (*PrivateKey, error) {
@@ -1083,7 +1083,14 @@ index b336f32eb69ef57cd5797535c01b93357dfff6f9..1eb2604505e2294fdebd40c0bd40f7c1
  		x, y, d, err := boring.GenerateKeyECDSA(c.Params().Name)
  		if err != nil {
  			return nil, err
-@@ -380,7 +380,7 @@ func generateFIPS[P ecdsa.Point[P]](curve elliptic.Curve, c *ecdsa.Curve[P], ran
+ 		}
+ 		return &PrivateKey{PublicKey: PublicKey{Curve: c, X: bbig.Dec(x), Y: bbig.Dec(y)}, D: bbig.Dec(d)}, nil
+ 	}
+-	boring.UnreachableExceptTests()
+ 
+ 	r = rand.CustomReader(r)
+ 
+@@ -380,14 +379,13 @@ func generateFIPS[P ecdsa.Point[P]](curve elliptic.Curve, c *ecdsa.Curve[P], ran
  // is set. This setting will be removed in a future Go release. Instead, use
  // [testing/cryptotest.SetGlobalRandom].
  func SignASN1(r io.Reader, priv *PrivateKey, hash []byte) ([]byte, error) {
@@ -1092,7 +1099,14 @@ index b336f32eb69ef57cd5797535c01b93357dfff6f9..1eb2604505e2294fdebd40c0bd40f7c1
  		b, err := boringPrivateKey(priv)
  		if err != nil {
  			return nil, err
-@@ -494,7 +494,7 @@ func addASN1IntBytes(b *cryptobyte.Builder, bytes []byte) {
+ 		}
+ 		return boring.SignMarshalECDSA(b, hash)
+ 	}
+-	boring.UnreachableExceptTests()
+ 
+ 	r = rand.CustomReader(r)
+ 
+@@ -494,14 +492,13 @@ func addASN1IntBytes(b *cryptobyte.Builder, bytes []byte) {
  // The inputs are not considered confidential, and may leak through timing side
  // channels, or if an attacker has control of part of the inputs.
  func VerifyASN1(pub *PublicKey, hash, sig []byte) bool {
@@ -1101,6 +1115,13 @@ index b336f32eb69ef57cd5797535c01b93357dfff6f9..1eb2604505e2294fdebd40c0bd40f7c1
  		key, err := boringPublicKey(pub)
  		if err != nil {
  			return false
+ 		}
+ 		return boring.VerifyECDSA(key, hash, sig)
+ 	}
+-	boring.UnreachableExceptTests()
+ 
+ 	switch pub.Curve.Params() {
+ 	case elliptic.P224().Params():
 diff --git a/src/crypto/ecdsa/notboring.go b/src/crypto/ecdsa/notboring.go
 index 039bd82ed21f9f35122127de7a2b3a846914cbd7..69a97d9bf250be3ff1c9bd220fd06c716b2c5fda 100644
 --- a/src/crypto/ecdsa/notboring.go
@@ -2685,7 +2706,7 @@ index 2abc0436405f8ac02533b9ea5f46cadb776f6df4..3e4d6f3eef61e6a1b7cf18d02ad1381d
  func boringPublicKey(*PublicKey) (*boring.PublicKeyRSA, error) {
  	panic("boringcrypto: not available")
 diff --git a/src/crypto/rsa/pkcs1v15.go b/src/crypto/rsa/pkcs1v15.go
-index 5269d7b971bda7db86d236c3c8c9435d91995a75..003030ec762ebf5e4a12dce7de92749fa5a32996 100644
+index 5269d7b971bda7db86d236c3c8c9435d91995a75..e761418da548ebe025d9cadcbe8f727cb861183f 100644
 --- a/src/crypto/rsa/pkcs1v15.go
 +++ b/src/crypto/rsa/pkcs1v15.go
 @@ -5,7 +5,7 @@
@@ -2697,7 +2718,7 @@ index 5269d7b971bda7db86d236c3c8c9435d91995a75..003030ec762ebf5e4a12dce7de92749f
  	"crypto/internal/fips140/rsa"
  	"crypto/internal/fips140only"
  	"crypto/internal/rand"
-@@ -61,7 +61,7 @@ func EncryptPKCS1v15(random io.Reader, pub *PublicKey, msg []byte) ([]byte, erro
+@@ -61,14 +61,13 @@ func EncryptPKCS1v15(random io.Reader, pub *PublicKey, msg []byte) ([]byte, erro
  		return nil, ErrMessageTooLong
  	}
  
@@ -2706,7 +2727,14 @@ index 5269d7b971bda7db86d236c3c8c9435d91995a75..003030ec762ebf5e4a12dce7de92749f
  		bkey, err := boringPublicKey(pub)
  		if err != nil {
  			return nil, err
-@@ -83,7 +83,7 @@ func EncryptPKCS1v15(random io.Reader, pub *PublicKey, msg []byte) ([]byte, erro
+ 		}
+ 		return boring.EncryptRSAPKCS1(bkey, msg)
+ 	}
+-	boring.UnreachableExceptTests()
+ 
+ 	random = rand.CustomReader(random)
+ 
+@@ -83,7 +82,7 @@ func EncryptPKCS1v15(random io.Reader, pub *PublicKey, msg []byte) ([]byte, erro
  	em[len(em)-len(msg)-1] = 0
  	copy(mm, msg)
  
@@ -2715,7 +2743,7 @@ index 5269d7b971bda7db86d236c3c8c9435d91995a75..003030ec762ebf5e4a12dce7de92749f
  		var bkey *boring.PublicKeyRSA
  		bkey, err = boringPublicKey(pub)
  		if err != nil {
-@@ -115,7 +115,7 @@ func DecryptPKCS1v15(random io.Reader, priv *PrivateKey, ciphertext []byte) ([]b
+@@ -115,7 +114,7 @@ func DecryptPKCS1v15(random io.Reader, priv *PrivateKey, ciphertext []byte) ([]b
  		return nil, err
  	}
  
@@ -2724,7 +2752,7 @@ index 5269d7b971bda7db86d236c3c8c9435d91995a75..003030ec762ebf5e4a12dce7de92749f
  		bkey, err := boringPrivateKey(priv)
  		if err != nil {
  			return nil, err
-@@ -221,7 +221,7 @@ func decryptPKCS1v15(priv *PrivateKey, ciphertext []byte) (valid int, em []byte,
+@@ -221,7 +220,7 @@ func decryptPKCS1v15(priv *PrivateKey, ciphertext []byte) (valid int, em []byte,
  		return 0, nil, 0, err
  	}
  
